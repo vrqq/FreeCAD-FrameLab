@@ -1,0 +1,12 @@
+.DS_Store
+.codex
+
+__pycache__/
+*.py[cod]
+./freecad/framelab/dev/temp
+
+./devdoc
+!./devdoc/.gitignore
+!./devdoc/devguide.md
+
+./vendor

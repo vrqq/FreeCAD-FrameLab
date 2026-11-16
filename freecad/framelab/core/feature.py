@@ -1,0 +1,116 @@
+"""PostFeature contract, snapshots, and explicit downstream error propagation."""
+
+import json
+
+import FreeCAD as App
+import Part
+
+from .geometry import solid
+
+
+def placement_key(placement):
+    return tuple(round(value, 10) for value in placement.toMatrix().A)
+
+
+def body_of(obj):
+    body = obj.getParentGeoFeatureGroup()
+    if body is None or not getattr(body, "FrameLabBody", False):
+        raise ValueError("Feature must belong to a FrameLab Body")
+    return body
+
+
+def body_snapshot(obj):
+    body = body_of(obj)
+    link = body.BasePath
+    source = link[0] if link else None
+    parent = body.getParentGeoFeatureGroup()
+    return (placement_key(body.getGlobalPlacement()),
+            placement_key(parent.getGlobalPlacement()) if parent else (),
+            (source.Name, tuple(link[1]), source.Shape.hashCode(),
+             placement_key(source.getGlobalPlacement())) if source else None)
+
+
+class UpstreamError(ValueError):
+    pass
+
+
+class PostFeature:
+    """Subclass compute(obj, previous) -> (complete Shape, complete process dict).
+
+    A custom subclass must declare material_categories and have an importable
+    module for FCStd restoration. None is not an implicit wildcard.
+    """
+
+    kind = "PostFeature"
+    material_categories = ()
+    allow_multiple_solids = False
+
+    def __init__(self, obj):
+        self._snapshot = None
+        for prop in ("FeatureType", "ErrorMsg", "ProcessData"):
+            obj.addProperty("App::PropertyString", prop, "FrameLab")
+            obj.setEditorMode(prop, 1)
+        obj.FeatureType = self.kind
+        obj.ProcessData = "{}"
+        obj.setEditorMode("Placement", 1)
+        obj.Proxy = self
+
+    def mustExecute(self, obj):
+        try:
+            return self._snapshot != body_snapshot(obj)
+        except Exception:
+            # Malformed Body inputs still need execute() to clear stale Shape
+            # and publish ErrorMsg; the Body does not touch its member Init.
+            return True
+
+    def execute(self, obj):
+        try:
+            body = body_of(obj)
+            if self.kind == "Init":
+                previous = None
+                profil = obj.Profil
+                if profil is None:
+                    raise ValueError("Profil is missing")
+                if profil.ErrorMsg:
+                    raise UpstreamError(profil.ErrorMsg)
+                category = profil.MaterialCategory
+            else:
+                previous = obj.BaseFeature
+                if previous is None:
+                    raise ValueError("Previous PostFeature is missing")
+                if previous.getParentGeoFeatureGroup() != body:
+                    raise ValueError("BaseFeature must be in the same Body")
+                if getattr(previous, "ErrorMsg", ""):
+                    raise UpstreamError(previous.Label + ": " + previous.ErrorMsg)
+                if previous.Shape.isNull():
+                    raise ValueError("Previous PostFeature has no Shape")
+                category = json.loads(previous.ProcessData)["material_category"]
+            if "*" not in self.material_categories and category not in self.material_categories:
+                raise ValueError(f"{self.kind} does not support material category {category}")
+            shape, data = self.compute(obj, previous)
+            if self.allow_multiple_solids:
+                from .geometry import solids
+                obj.Shape = solids(shape)
+            else:
+                obj.Shape = solid(shape)
+            obj.ProcessData = json.dumps(data, ensure_ascii=False)
+            obj.ErrorMsg = ""
+            self._snapshot = body_snapshot(obj)
+        except Exception as error:
+            self._snapshot = None
+            message = str(error) or type(error).__name__
+            changed = obj.ErrorMsg != message
+            obj.Shape = Part.Shape()
+            obj.ProcessData = "{}"
+            obj.ErrorMsg = message
+            if changed and not isinstance(error, UpstreamError):
+                App.Console.PrintWarning(f"FrameLab {obj.Label}: {message}\n")
+
+    def onDocumentRestored(self, obj):
+        self._snapshot = None
+
+    def dumps(self):
+        return None
+
+    def loads(self, state):
+        self._snapshot = None
