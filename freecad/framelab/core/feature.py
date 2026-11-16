@@ -26,8 +26,32 @@ def body_snapshot(obj):
     parent = body.getParentGeoFeatureGroup()
     return (placement_key(body.getGlobalPlacement()),
             placement_key(parent.getGlobalPlacement()) if parent else (),
-            (source.Name, tuple(link[1]), source.Shape.hashCode(),
+            (source.Name, tuple(link[1]), path_geometry_key(source, link[1]),
              placement_key(source.getGlobalPlacement())) if source else None)
+
+
+def path_geometry_key(source, names):
+    """Track the selected straight edge, not every other edge of its Sketch.
+
+    Sketch recomputes rebuild OCC topology even when this edge is unchanged;
+    hashCode alone is therefore not a geometric change detector for a Line.
+    """
+    shape = source.Shape
+    if len(names) <= 1:
+        edge = shape.getElement(names[0]) if names and names[0] else shape
+        if edge.ShapeType != "Edge" and len(edge.Edges) == 1:
+            edge = edge.Edges[0]
+        if edge.ShapeType == "Edge" and isinstance(edge.Curve, Part.Line):
+            return tuple(tuple(round(v, 10) for v in vertex.Point)
+                         for vertex in (edge.Vertexes[0], edge.Vertexes[-1]))
+    return shape.hashCode()
+
+
+def feature_key(obj):
+    if obj is None:
+        return None
+    return (obj.Name, getattr(obj.getParentGeoFeatureGroup(), "Name", None),
+            obj.Shape.hashCode(), getattr(obj, "ProcessData", ""), getattr(obj, "ErrorMsg", ""))
 
 
 class UpstreamError(ValueError):
@@ -47,6 +71,7 @@ class PostFeature:
 
     def __init__(self, obj):
         self._snapshot = None
+        self._input_key = self._output_key = None
         for prop in ("FeatureType", "ErrorMsg", "ProcessData"):
             obj.addProperty("App::PropertyString", prop, "FrameLab")
             obj.setEditorMode(prop, 1)
@@ -57,14 +82,37 @@ class PostFeature:
 
     def mustExecute(self, obj):
         try:
+            key = self.input_key(obj)
+            if key is not None:
+                return (key != getattr(self, "_input_key", None)
+                        or self.output_key(obj) != getattr(self, "_output_key", None))
             return self._snapshot != body_snapshot(obj)
         except Exception:
             # Malformed Body inputs still need execute() to clear stale Shape
             # and publish ErrorMsg; the Body does not touch its member Init.
             return True
 
+    def parameters(self, obj):
+        """Opt-in compute inputs. Custom PostFeatures remain uncached by default."""
+        return None
+
+    def input_key(self, obj):
+        parameters = self.parameters(obj)
+        if parameters is None:
+            return None
+        return (body_snapshot(obj), feature_key(obj.BaseFeature), parameters)
+
+    def output_key(self, obj):
+        # Undo/redo or external Shape edits must not reuse an unrelated result.
+        return (obj.Shape.hashCode(), obj.ProcessData, obj.ErrorMsg)
+
     def execute(self, obj):
+        key = None
         try:
+            key = self.input_key(obj)
+            if (key is not None and key == getattr(self, "_input_key", None)
+                    and self.output_key(obj) == getattr(self, "_output_key", None)):
+                return
             body = body_of(obj)
             if self.kind == "Init":
                 previous = None
@@ -105,12 +153,15 @@ class PostFeature:
             obj.ErrorMsg = message
             if changed and not isinstance(error, UpstreamError):
                 App.Console.PrintWarning(f"FrameLab {obj.Label}: {message}\n")
+        self._input_key = key
+        self._output_key = self.output_key(obj)
 
     def onDocumentRestored(self, obj):
-        self._snapshot = None
+        self.loads(None)
 
     def dumps(self):
         return None
 
     def loads(self, state):
         self._snapshot = None
+        self._input_key = self._output_key = None

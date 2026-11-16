@@ -331,6 +331,14 @@ class AutoMiterJointCtrl:
             return True
 
     def execute(self, obj):
+        # Native dependency touching can call execute even when mustExecute is
+        # false (e.g. another edge was drawn in a shared Sketch).
+        try:
+            if (self._snapshot == self.snapshot(obj)
+                    and (self._results is not None or obj.ErrorMsg)):
+                return
+        except Exception:
+            pass
         self._results, self._records = None, None
         try:
             results, records = (solve_joint(obj.Inputs, obj.JointPoint, joint_mode=str(obj.JointMode),
@@ -383,6 +391,13 @@ class AutoMiterJoint(PostFeature):
         operation = dict(ctrl.Proxy._records[previous.Name], controller=ctrl.Name)
         data.setdefault("operations", []).append(operation)
         return shape, data
+
+    def parameters(self, obj):
+        ctrl = obj.Controller
+        if ctrl is None:
+            return None, "missing controller"
+        return (ctrl.Name, ctrl.Generation, ctrl.ErrorMsg, tuple(f.Name for f in ctrl.Inputs),
+                getattr(ctrl.Proxy, "_results", None) is None)
 
 
 def create_auto_miter_joint_controller(doc):

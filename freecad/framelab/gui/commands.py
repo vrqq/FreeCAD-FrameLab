@@ -34,12 +34,14 @@ def selected():
 
 def create():
     from .panels import CreateBodyPanel
-    obj = selected()
-    selection = Gui.Selection.getSelectionEx()[0]
-    names = list(selection.SubElementNames) or [""]
-    if len(names) != 1 or (names[0] and not names[0].startswith("Edge")):
-        raise ValueError("Select one Line or straight edge")
-    Gui.Control.showDialog(CreateBodyPanel((obj, names)))
+    from ..core.api import validate_base_paths
+    paths = []
+    for selection in Gui.Selection.getSelectionEx():
+        if selection.Object.Document != App.ActiveDocument:
+            raise ValueError("Select BasePaths in the active document")
+        paths.extend((selection.Object, [name]) for name in (selection.SubElementNames or [""]))
+    paths = validate_base_paths(paths)
+    Gui.Control.showDialog(CreateBodyPanel(paths[0] if len(paths) == 1 else paths))
 
 
 def miter():
@@ -109,11 +111,13 @@ VENDOR_COMMANDS = ["FrameLab_BrowseAssets", "FrameLab_HideUnusedAssets"]
 
 
 def register():
+    from .rendering import enable_acceleration
+    enable_acceleration()
     from .body_activation import install
     install()
     from .vendor_reference import browse_assets
     specs = [
-        ("从 Line 创建型材", "选择一条直线或直边，创建型材 Body", create, "profile"),
+        ("从 Line 创建型材", "选择一条或多条直线／直边，以相同 Init 参数批量创建型材 Body", create, "profile"),
         ("Miter 端头切割", "选择型材 Body，延长或缩短并进行平面切割", miter, "miter"),
         ("加工步骤上移", "将选中的 PostFeature 上移一步", lambda: move(-1), "up"),
         ("加工步骤下移", "将选中的 PostFeature 下移一步", lambda: move(1), "down"),

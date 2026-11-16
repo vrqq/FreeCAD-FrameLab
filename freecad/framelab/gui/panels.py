@@ -6,9 +6,9 @@ import FreeCAD as App
 import FreeCADGui as Gui
 from PySide import QtGui as QtWidgets
 
-from ..core import create_body, create_profil, rectangle_profil, add_miter, update_feature
+from ..core import create_bodies, add_miter, update_feature
+from ..core.api import validate_base_paths, path_reference
 from .vendor_browser import ProfilSelector
-from ..core.vendor import asset_is_used
 from ..core.transaction import finish_transaction
 
 
@@ -54,79 +54,100 @@ class Panel:
         return True
 
 
-class CreateBodyPanel(Panel):
-    def __init__(self, path, parent=None):
-        super().__init__("FrameLab — 从 Line 创建型材")
-        self.path, self.parent = path, parent
-        self.doc = path[0].Document
-        self.layout.addRow("路径", QtWidgets.QLabel(path[0].Label + " " + ", ".join(path[1])))
-        self.profil = QtWidgets.QComboBox()
-        self.choices = [("rectangle", None)]
-        self.profil.addItem("自定义矩形 / 方管")
-        for obj in self.doc.Objects:
-            if ("ReferenceListed" in obj.PropertiesList and not obj.ReferenceListed
-                    and not asset_is_used(obj)):
-                continue
-            if "AlignmentPoints" in obj.PropertiesList and "MaterialCategory" in obj.PropertiesList:
-                self.choices.append(("profil", obj))
-                self.profil.addItem(obj.Label)
-            elif obj.TypeId == "Sketcher::SketchObject" and obj != path[0]:
-                self.choices.append(("sketch", obj))
-                self.profil.addItem("Sketch: " + obj.Label)
-        self.choices.append(("vendor", None))
-        self.profil.addItem("VendorReference / 资产库…")
-        self.layout.addRow("截面", self.profil)
-        self.vendor_selector = ProfilSelector(self.doc)
-        self.layout.addRow(self.vendor_selector)
-        self.vendor_selector.hide()
-        self.width, self.height, self.wall = number(20, 0.001), number(20, 0.001), number(0, 0)
-        for label, widget in (("宽度 (mm)", self.width), ("高度 (mm)", self.height),
-                              ("壁厚 (mm，0 为实心)", self.wall)):
-            self.layout.addRow(label, widget)
-        self.profil.currentIndexChanged.connect(self._selection_changed)
+class InitFields:
+    """The same Init controls and property mapping for creation and editing."""
+
+    def init_fields(self, profil=None, *, alignment="center", offset=None, angle=0, reference=None):
+        self.profil_selector = ProfilSelector(self.doc, profil)
+        self.layout.addRow("Profil", self.profil_selector)
+        self.alignment = QtWidgets.QComboBox()
+        self.alignment.addItems(list(json.loads(profil.AlignmentPoints)) if profil else [alignment])
+        self.alignment.setCurrentText(alignment)
+        self.profil_selector.selected.connect(self._profil_changed)
+        self.layout.addRow("对齐点", self.alignment)
+        self.offset = vector_fields(self.layout, "截面偏移 (mm)", offset or App.Vector())
+        self.offset[2].setEnabled(False)
+        self.angle = number(angle)
+        self.layout.addRow("截面旋转 (°)", self.angle)
+        self.reference = vector_fields(self.layout, "局部 X 参考方向", reference or App.Vector(1, 0, 0))
+
+    def _profil_changed(self, profil):
+        current = self.alignment.currentText()
+        self.alignment.clear()
+        self.alignment.addItems(list(json.loads(profil.AlignmentPoints)))
+        index = self.alignment.findText(current)
+        self.alignment.setCurrentIndex(index if index >= 0 else 0)
+
+    def init_properties(self):
+        profil = self.profil_selector.resolve()
+        return {"Profil": profil, "AlignmentId": self.alignment.currentText(),
+                "Offset": read_vector(self.offset), "Angle": self.angle.value(),
+                "ReferenceDirection": read_vector(self.reference)}
+
+
+class CreateBodyPanel(InitFields, Panel):
+    def __init__(self, paths, parent=None):
+        super().__init__("FrameLab — Init")
+        # Keep the single-LinkSub constructor usable by macros.
+        self.paths = validate_base_paths([paths] if isinstance(paths, tuple) else paths)
+        self.parent, self.doc = parent, self.paths[0][0].Document
+        self.bodies = []
+        summary = QtWidgets.QLabel("BasePath × " + str(len(self.paths)))
+        summary.setToolTip("\n".join(source.Label + ("." + names[0] if names[0] else "")
+                                     for source, names in self.paths))
+        self.layout.addRow(summary)
+        self.init_fields(reference=path_reference(self.paths, parent=parent))
+        preview = QtWidgets.QPushButton("预览")
+        preview.clicked.connect(self.preview)
+        self.layout.addRow(preview)
         self.layout.addRow(self.message)
-        self.doc.openTransaction("Create profile Body")
+        self.doc.openTransaction("Create profile Bodies")
 
-    def _selection_changed(self, index):
-        self.vendor_selector.setVisible(self.choices[index][0] == "vendor")
-        for widget in (self.width, self.height, self.wall):
-            widget.setEnabled(index == 0)
-
-    def accept(self):
+    def preview(self):
         try:
-            kind, value = self.choices[self.profil.currentIndex()]
-            if kind == "rectangle":
-                profil = rectangle_profil(self.doc, self.width.value(), self.height.value(), wall=self.wall.value())
-            elif kind == "vendor":
-                profil = self.vendor_selector.resolve()
-            elif kind == "sketch":
-                profil = create_profil(self.doc, value)
+            props = self.init_properties()
+            if not self.bodies:
+                self.bodies = create_bodies(self.paths, props["Profil"], parent=self.parent,
+                    alignment_id=props["AlignmentId"], offset=props["Offset"],
+                    angle=props["Angle"], reference_direction=props["ReferenceDirection"])
             else:
-                profil = value
-            alignment = next(iter(json.loads(profil.AlignmentPoints)))
-            body = create_body(self.path, profil, parent=self.parent, alignment_id=alignment)
-            if body.Tip.ErrorMsg:
-                raise ValueError(body.Tip.ErrorMsg)
-            finish_transaction(self.doc)
-            Gui.Selection.clearSelection()
-            Gui.Selection.addSelection(body)
-            Gui.Control.closeDialog()
+                for body in self.bodies:
+                    update_feature(body.Tip, recompute=False, **props)
+                self.doc.recompute()
+                for body in self.bodies:
+                    if body.Tip.ErrorMsg:
+                        raise ValueError(body.BasePath[0].Label + ": " + body.Tip.ErrorMsg)
+            self.message.clear()
             return True
         except Exception as error:
+            # Failed previews must leave neither partial batches nor imported
+            # assets behind. Keep the typed asset ID for correction/retry.
             finish_transaction(self.doc, abort=True)
+            self.bodies = []
+            self.profil_selector.current = None
             self.doc.recompute()
-            self.vendor_selector.refresh()
-            self.doc.openTransaction("Create profile Body")
+            self.doc.openTransaction("Create profile Bodies")
             self.message.setText(str(error))
             return False
 
+    def accept(self):
+        if not self.preview():
+            return False
+        finish_transaction(self.doc)
+        Gui.Selection.clearSelection()
+        for body in self.bodies:
+            Gui.Selection.addSelection(body)
+        Gui.Control.closeDialog()
+        return True
+
     def reject(self):
         finish_transaction(self.doc, abort=True)
+        self.bodies = []
         self.doc.recompute()
         return super().reject()
 
 
-class EditPanel(Panel):
+class EditPanel(InitFields, Panel):
     def __init__(self, obj, *, new_miter=False):
         super().__init__("FrameLab — " + ("Miter" if new_miter else obj.FeatureType))
         self.doc = obj.Document
@@ -146,18 +167,8 @@ class EditPanel(Panel):
                 self.layout.addRow("延长 / 缩短", self.extension)
                 self.normal = vector_fields(self.layout, "切面法向量（端点局部坐标）", obj.PlaneNormal)
             else:
-                self.profil_selector = ProfilSelector(self.doc, obj.Profil)
-                self.layout.addRow("Profil", self.profil_selector)
-                self.alignment = QtWidgets.QComboBox()
-                self.alignment.addItems(list(json.loads(obj.Profil.AlignmentPoints)) if obj.Profil else [])
-                self.alignment.setCurrentText(obj.AlignmentId)
-                self.profil_selector.selected.connect(self._profil_changed)
-                self.layout.addRow("对齐点", self.alignment)
-                self.offset = vector_fields(self.layout, "截面偏移 (mm)", obj.Offset)
-                self.offset[2].setEnabled(False)
-                self.angle = number(obj.Angle.Value)
-                self.layout.addRow("截面旋转 (°)", self.angle)
-                self.reference = vector_fields(self.layout, "局部 X 参考方向", obj.ReferenceDirection)
+                self.init_fields(obj.Profil, alignment=obj.AlignmentId, offset=obj.Offset,
+                                 angle=obj.Angle.Value, reference=obj.ReferenceDirection)
             preview = QtWidgets.QPushButton("预览")
             preview.clicked.connect(self.preview)
             self.layout.addRow(preview)
@@ -165,13 +176,6 @@ class EditPanel(Panel):
         except Exception:
             finish_transaction(self.doc, abort=True)
             raise
-
-    def _profil_changed(self, profil):
-        current = self.alignment.currentText()
-        self.alignment.clear()
-        self.alignment.addItems(list(json.loads(profil.AlignmentPoints)))
-        index = self.alignment.findText(current)
-        self.alignment.setCurrentIndex(index if index >= 0 else 0)
 
     def preview(self):
         try:
@@ -183,9 +187,7 @@ class EditPanel(Panel):
                 if not text.startswith("="):
                     props["Extension"] = text
             else:
-                profil = self.profil_selector.resolve()
-                props = {"Profil": profil, "AlignmentId": self.alignment.currentText(), "Offset": read_vector(self.offset),
-                         "Angle": self.angle.value(), "ReferenceDirection": read_vector(self.reference)}
+                props = self.init_properties()
             update_feature(obj, **props)
             self.message.setText(obj.ErrorMsg)
             return not obj.ErrorMsg

@@ -27,9 +27,12 @@ def _check_cycles(body):
 
 def _show_tip(body):
     if App.GuiUp:
-        body.ViewObject.DisplayModeBody = "Through"
+        if body.ViewObject.DisplayModeBody != "Through":
+            body.ViewObject.DisplayModeBody = "Through"
         for step in steps(body):
-            step.Visibility = step == body.Tip
+            visible = step == body.Tip
+            if step.Visibility != visible:
+                step.Visibility = visible
 
 
 def _creation_parent(parent, *inputs):
@@ -70,7 +73,8 @@ def _rewire(body, order):
 
 
 def create_body(base_path, profil, *, parent=None, name="ProfileBody",
-                alignment_id="center", offset=None, angle=0, reference_direction=None):
+                alignment_id="center", offset=None, angle=0, reference_direction=None,
+                recompute=True):
     """Create Body + Init from an object or (object, ['EdgeN']) LinkSub.
 
     BasePath is resolved in the containing Part's coordinates. Body.Placement
@@ -79,6 +83,7 @@ def create_body(base_path, profil, *, parent=None, name="ProfileBody",
     An explicit parent overrides that choice. Unsupported/unsafe containers or
     failed insertion fall back directly to the document root. The initial Label
     comes from the material; subsequent material changes leave it untouched.
+    Batch callers can defer recompute; create_bodies handles this automatically.
     """
     from ..post_feature.init import Init
     link = base_path if isinstance(base_path, tuple) else (base_path, [""])
@@ -92,6 +97,9 @@ def create_body(base_path, profil, *, parent=None, name="ProfileBody",
     with transaction(doc, "Create profile Body"):
         body = doc.addObject("PartDesign::Body", name)
         body.Label = _initial_body_label(profil)
+        if App.GuiUp:
+            from ..gui.rendering import configure
+            configure(body.ViewObject)
         # if App.GuiUp:
         #     body.ViewObject.SelectionStyle = "BoundBox"
         body.addProperty("App::PropertyBool", "FrameLabBody", "FrameLab")
@@ -125,9 +133,73 @@ def create_body(base_path, profil, *, parent=None, name="ProfileBody",
         _view(init)
         body.Tip = init
         _check_cycles(body)
-        doc.recompute()
+        if recompute:
+            doc.recompute()
         _show_tip(body)
     return body
+
+
+def validate_base_paths(base_paths):
+    """Normalize and deduplicate explicit straight edges in one document."""
+    import Part
+    from .geometry import TOLERANCE
+    paths, seen = [], set()
+    for path in base_paths:
+        source, names = path if isinstance(path, tuple) else (path, [""])
+        names = list(names) or [""]
+        if paths and source.Document != paths[0][0].Document:
+            raise ValueError("BasePaths must belong to the same document")
+        if len(names) != 1 or (names[0] and not (names[0].startswith("Edge") and names[0][4:].isdigit())):
+            raise ValueError("Select Lines or individual straight edges")
+        if not hasattr(source, "Shape"):
+            raise ValueError(source.Label + ": BasePath must have a straight edge")
+        shape = source.Shape.getElement(names[0]) if names[0] else source.Shape
+        if shape.ShapeType != "Edge" and len(shape.Edges) == 1:
+            shape = shape.Edges[0]
+        if shape.ShapeType != "Edge" or not isinstance(shape.Curve, Part.Line) or shape.Length <= TOLERANCE:
+            raise ValueError(source.Label + ": select a nonzero Line or individual straight edges")
+        key = (source.Name, names[0] or "Edge1")
+        if key not in seen:
+            paths.append((source, names))
+            seen.add(key)
+    if not paths:
+        raise ValueError("Select one or more Lines or straight edges")
+    return paths
+
+
+def path_reference(paths, *, parent=None, profil=None):
+    """Choose one initial X reference suitable for all selected path directions."""
+    from .geometry import TOLERANCE
+    directions = []
+    for source, names in paths:
+        edge = source.Shape.getElement(names[0]) if names[0] else source.Shape.Edges[0]
+        container = parent or source.getParentGroup() or source.getParentGeoFeatureGroup()
+        container = _creation_parent(container, source, *([profil] if profil is not None else []))
+        scope = container
+        if scope is not None and scope.TypeId != "App::Part":
+            scope = scope.getParentGeoFeatureGroup()
+        transform = (scope.getGlobalPlacement().inverse() if scope else App.Placement()).multiply(
+            source.getGlobalPlacement()).multiply(source.Placement.inverse())
+        directions.append(transform.Rotation.multVec(
+            edge.Vertexes[-1].Point - edge.Vertexes[0].Point).normalize())
+    candidates = [App.Vector(1, 0, 0), App.Vector(0, 1, 0), App.Vector(0, 0, 1)]
+    candidates.extend(App.Vector(1, n, n * n) for n in range(1, len(paths) + 2))
+    return next(v for v in candidates if all(v.cross(d).Length > TOLERANCE for d in directions))
+
+
+def create_bodies(base_paths, profil, **parameters):
+    """Create an atomic batch with shared Init parameters and one recompute."""
+    paths = validate_base_paths(base_paths)
+    doc = paths[0][0].Document
+    if parameters.get("reference_direction") is None:
+        parameters["reference_direction"] = path_reference(paths, parent=parameters.get("parent"), profil=profil)
+    with transaction(doc, "Create profile Bodies"):
+        bodies = [create_body(path, profil, recompute=False, **parameters) for path in paths]
+        doc.recompute()
+        for body in bodies:
+            if body.Tip.ErrorMsg:
+                raise ValueError(body.BasePath[0].Label + ": " + body.Tip.ErrorMsg)
+    return bodies
 
 
 def add_post_feature(body, proxy_class, *, name=None, **properties):
@@ -178,12 +250,13 @@ def add_auto_trim(body, target, *, clearance=0, planar_cut=True, keep_end="Start
                             PlanarCut=planar_cut, KeepEnd=keep_end)
 
 
-def update_feature(obj, **properties):
+def update_feature(obj, *, recompute=True, **properties):
     with transaction(obj.Document, "Edit " + obj.Label):
         for prop, value in properties.items():
             setattr(obj, prop, value)
         _check_cycles(body_of(obj))
-        obj.Document.recompute()
+        if recompute:
+            obj.Document.recompute()
     return obj
 
 

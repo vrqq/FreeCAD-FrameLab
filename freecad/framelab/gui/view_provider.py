@@ -7,6 +7,8 @@ class FeatureViewProvider:
     def __init__(self, view):
         self.Object = view.Object
         view.Proxy = self
+        from .rendering import configure
+        configure(view)
 
     def attach(self, view):
         self.Object = view.Object

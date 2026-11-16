@@ -49,6 +49,9 @@ class PointLine:
 
     def execute(self, obj):
         try:
+            if (self._snapshot == self.snapshot(obj) and not obj.ErrorMsg
+                    and getattr(self, "_shape_key", None) == obj.Shape.hashCode()):
+                return
             start, end = point_world(obj.StartPoint), point_world(obj.EndPoint)
             if (end - start).Length <= TOLERANCE:
                 raise ValueError("Line endpoints must be distinct")
@@ -58,6 +61,7 @@ class PointLine:
             obj.Shape = shape
             obj.ErrorMsg = ""
             self._snapshot = self.snapshot(obj)
+            self._shape_key = obj.Shape.hashCode()
         except Exception as error:
             obj.Shape = Part.Shape()
             obj.ErrorMsg = str(error)

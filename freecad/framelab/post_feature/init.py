@@ -40,3 +40,11 @@ class Init(PostFeature):
                 "frame_origin": xyz(frame.Base), "frame_rotation": list(frame.Rotation.Q),
                 "start": 0.0, "end": length, "operations": []}
         return shape, data
+
+    def parameters(self, obj):
+        profil = obj.Profil
+        section = None if profil is None else (
+            profil.Name, profil.Shape.hashCode(), profil.ErrorMsg, profil.MaterialCategory,
+            profil.AssetId, profil.AssetVersion, profil.AlignmentPoints, profil.Slots)
+        return (section, obj.AlignmentId, tuple(obj.Offset), obj.Angle.Value,
+                tuple(obj.ReferenceDirection))

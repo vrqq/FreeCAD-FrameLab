@@ -3,10 +3,12 @@
 
 __pycache__/
 *.py[cod]
-./freecad/framelab/dev/temp
 
-./devdoc
-!./devdoc/.gitignore
-!./devdoc/devguide.md
+/freecad/framelab/dev
+/agent_context
+/devdoc
+!/devdoc/.gitignore
+!/devdoc/devguide.md
 
-./vendor
+/vendor
+chinese_translate_rule.md

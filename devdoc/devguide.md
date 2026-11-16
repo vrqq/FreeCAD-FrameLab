@@ -207,7 +207,7 @@ controller属性：
 
 **ALUAutoMountCtrlPanel**
 
-双击ALUAutoMountCtrl或ALUAutoMount PostFeature打开Task Panel。
+双击 'ALUAutoMountCtrl' 或 'ALUAutoMount PostFeature' 打开 Task Panel。
 
 - 可选择已有型材、槽位、连接件和紧固件，也可以从vendor库指定型号新增。
 - `Preview`：实时显示计算结果。

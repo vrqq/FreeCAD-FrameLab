@@ -73,10 +73,12 @@ class GuiTests(unittest.TestCase):
         count = self.doc.UndoCount
         panel = CreateBodyPanel((self.line, [""]))
         Gui.Control.showDialog(panel)
-        panel.wall.setValue(20)
+        panel.profil_selector.path.setText(self.body.Tip.Profil.Name)
+        for field in panel.reference:
+            field.setValue(0)
         self.assertFalse(panel.accept())
         self.assertEqual([o.Name for o in self.doc.Objects], names)
-        panel.wall.setValue(2)
+        panel.reference[0].setValue(1)
         self.assertTrue(panel.accept())
         self.assertEqual(self.doc.UndoCount, count + 1)
         self.doc.undo()

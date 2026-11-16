@@ -50,3 +50,6 @@ class Miter(PostFeature):
                                    "extension": extension, "plane_normal": xyz(normal),
                                    "plane_origin": xyz(origin)})
         return shape, data
+
+    def parameters(self, obj):
+        return (str(obj.Side), obj.Extension.Value, tuple(obj.PlaneNormal))
