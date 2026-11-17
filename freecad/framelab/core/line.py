@@ -5,6 +5,7 @@ import Part
 
 from .feature import placement_key
 from .geometry import TOLERANCE
+from .context import is_part
 from .transaction import transaction
 
 
@@ -78,14 +79,14 @@ class PointLine:
 
 
 def create_line(start, end, *, parent=None):
-    """Links are (object, ['VertexN']) or point objects; parent is an App::Part."""
+    """Links are (object, ['VertexN']) or points; parent is a Part or Assembly."""
     start = start if isinstance(start, tuple) else (start, [""])
     end = end if isinstance(end, tuple) else (end, [""])
     doc = start[0].Document
     if end[0].Document != doc or (parent and parent.Document != doc):
-        raise ValueError("Points and active Part must belong to the same document")
-    if parent and parent.TypeId != "App::Part":
-        raise ValueError("A Line must be placed in an App::Part, never a Body")
+        raise ValueError("Points and active container must belong to the same document")
+    if parent and not is_part(parent):
+        raise ValueError("A Line must be placed in a Part or Assembly, never a Body")
     a, b = point_world(start), point_world(end)
     if (b - a).Length <= TOLERANCE:
         raise ValueError("Line endpoints must be distinct")

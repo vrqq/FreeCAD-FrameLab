@@ -46,7 +46,8 @@ class AutoMiterTests(unittest.TestCase):
                 parent.Placement = world
             body = create_body(line, link_vendor_asset('apas/ALU_P6_' + model, self.doc), parent=parent)
             if world and not scopes:
-                body.Placement = world
+                body.MapMode = 'Deactivated'
+                body.Placement = world.multiply(body.Placement)
             result.append(body.Tip)
         self.doc.recompute()
         return result
@@ -108,7 +109,8 @@ class AutoMiterTests(unittest.TestCase):
         directions = [App.Vector(*v) for v in ((1, 0, 0), (0, 1, 0), (0, 0, 1))]
         for i, (source, output) in enumerate(zip(inputs, self.outputs(inputs))):
             normals = [(directions[i] - t).normalize() for j, t in enumerate(directions) if j != i]
-            cap = [f for f in output.Shape.Faces if f.normalAt(0, 0).dot(-directions[i]) > 1e-6]
+            output_shape = self.world_shape(output)
+            cap = [f for f in output_shape.Faces if f.normalAt(0, 0).dot(-directions[i]) > 1e-6]
             self.assertGreaterEqual(len(cap), 2)
             # Every outward face reaches one of the prescribed planes. No
             # truncated original cap is allowed to leave a missing wedge.
@@ -119,7 +121,8 @@ class AutoMiterTests(unittest.TestCase):
             # Remote stock is unchanged, including the real DXF bores/slots.
             slab = Part.makeBox(300, 300, 10, App.Vector(-150, -150, 50))
             slab.Placement = App.Placement(App.Vector(), App.Rotation(App.Vector(0, 0, 1), directions[i]))
-            self.assertAlmostEqual(output.Shape.common(slab).Volume, source.Shape.common(slab).Volume, places=4)
+            self.assertAlmostEqual(output_shape.common(slab).Volume,
+                                   self.world_shape(source).common(slab).Volume, places=4)
 
     def test_clearance_both_signs_in_all_modes(self):
         inputs = self.members()

@@ -40,8 +40,8 @@ import math
 import FreeCAD as App
 import Part
 
-from ..core.feature import PostFeature, UpstreamError, body_of, body_snapshot
-from ..core.geometry import TOLERANCE, extend_end, solid, xyz
+from ..core.feature import PostFeature, UpstreamError, body_of, feature_key
+from ..core.geometry import TOLERANCE, extend_end, solid, xyz, placed
 from ..core.transaction import transaction
 
 MODES = ("Equal", "FirstPriority", "FirstTwoPriority")
@@ -49,48 +49,12 @@ MODES = ("Equal", "FirstPriority", "FirstTwoPriority")
 
 @dataclass
 class Member:
-    feature: object
-    body: object
     shape: object
     tangent: object
     side: str
     frame: object
     bounds: object
     cap_bounds: object
-
-
-def _placed(shape, placement):
-    result = shape.copy()
-    result.Placement = placement.multiply(result.Placement)
-    return result
-
-
-def _endpoints(feature):
-    body = body_of(feature)
-    link = body.BasePath
-    if not link or link[0] is None:
-        raise ValueError(feature.Label + ": BasePath is missing")
-    source, names = link
-    if len(names) > 1:
-        raise ValueError("Select a single BasePath edge")
-    shape = source.Shape.getElement(names[0]) if names and names[0] else source.Shape
-    if len(shape.Edges) != 1:
-        raise ValueError("AutoMiterJoint requires one straight BasePath edge")
-    edge = shape.Edges[0]
-    if not isinstance(edge.Curve, Part.Line) or edge.Length <= TOLERANCE:
-        raise ValueError("AutoMiterJoint currently supports nonzero straight BasePaths")
-    if 'BasePathReference' in body.PropertiesList:
-        from ..core.attachment import attachment_frame
-        # Derive endpoints from the source, not a shortened machining interval.
-        frame = attachment_frame(body)
-        local = body.BasePathReference.Shape
-        transform = body.getGlobalPlacement().multiply(frame.inverse())
-        return [transform.multVec(v.Point) for v in (local.Vertexes[0], local.Vertexes[-1])]
-    parent = body.getParentGeoFeatureGroup()
-    scope = parent.getGlobalPlacement() if parent else App.Placement()
-    transform = body.getGlobalPlacement().multiply(scope.inverse()).multiply(
-        source.getGlobalPlacement()).multiply(source.Placement.inverse())
-    return [transform.multVec(v.Point) for v in (edge.Vertexes[0], edge.Vertexes[-1])]
 
 
 def _validate_inputs(inputs):
@@ -106,7 +70,7 @@ def _validate_inputs(inputs):
 
 def _common_point(inputs, tolerance):
     candidates = []
-    ends = [_endpoints(f) for f in inputs]
+    ends = [f.Proxy.path_endpoints(f) for f in inputs]
     for candidate in ends[0]:
         if all(sum((p - candidate).Length <= tolerance for p in pair) == 1 for pair in ends):
             candidates.append(candidate)
@@ -119,26 +83,26 @@ def _member(feature, joint, tolerance):
     if getattr(feature, "ErrorMsg", ""):
         raise UpstreamError(feature.Label + ": " + feature.ErrorMsg)
     body = body_of(feature)
-    ends = _endpoints(feature)
+    ends = feature.Proxy.path_endpoints(feature)
     matches = [i for i, p in enumerate(ends) if (p - joint).Length <= tolerance]
     if len(matches) != 1:
         raise ValueError(feature.Label + ": exactly one endpoint must meet JointPoint")
     end = matches[0]
     tangent = ends[1 - end] - ends[end]
     tangent.normalize()
-    shape = _placed(solid(feature.Shape), body.getGlobalPlacement())
+    shape = placed(solid(feature.Shape), body.getGlobalPlacement())
     data = json.loads(feature.ProcessData)
     rotation = body.getGlobalPlacement().Rotation.multiply(App.Rotation(*data["frame_rotation"]))
     x = rotation.multVec(App.Rotation(App.Vector(0, 0, 1), data.get("angle", 0)).multVec(App.Vector(1, 0, 0)))
     x -= tangent * x.dot(tangent)
     x.normalize()
     frame = App.Placement(joint, App.Rotation(x, tangent.cross(x), tangent, "ZXY"))
-    local = _placed(shape, frame.inverse())
+    local = placed(shape, frame.inverse())
     caps = [f for f in local.Faces if isinstance(f.Surface, Part.Plane)
             and f.normalAt(0, 0).z < -TOLERANCE]
     if not caps:
         raise ValueError(feature.Label + ": no planar end cap to extend")
-    return Member(feature, body, shape, tangent, "Start" if end == 0 else "End", frame,
+    return Member(shape, tangent, "Start" if end == 0 else "End", frame,
                   local.optimalBoundingBox(False), Part.makeCompound(caps).optimalBoundingBox(False))
 
 
@@ -228,7 +192,7 @@ def _keep_remote_end(shape, member, tolerance):
     inverse = member.frame.inverse()
     for face in member.shape.Faces:
         if face.normalAt(0, 0).dot(member.tangent) > TOLERANCE:
-            local = _placed(face, inverse)
+            local = placed(face, inverse)
             if abs(local.optimalBoundingBox(False).ZMax - member.bounds.ZMax) <= 10 * tolerance:
                 far_faces.append(face)
     if not far_faces:
@@ -279,7 +243,7 @@ def solve_joint(inputs, joint_point, *, joint_mode="Equal", tolerance=1e-6, clea
             b = m.bounds
             envelope = Part.makeBox(b.XLength, b.YLength, b.ZMax + reach,
                                     App.Vector(b.XMin, b.YMin, -reach))
-            envelopes.append(_placed(envelope, m.frame))
+            envelopes.append(placed(envelope, m.frame))
         equal = [_equal_cell(s, i, indices, members, joint_point, 0, tolerance)
                  for i, s in enumerate(envelopes)]
         assembly = _union(equal, tolerance)
@@ -327,8 +291,7 @@ class AutoMiterJointCtrl:
         obj.Proxy = self
 
     def snapshot(self, obj):
-        return (tuple((f.Name, body_snapshot(f), f.Shape.hashCode(), f.ProcessData,
-                       f.ErrorMsg) for f in obj.Inputs), tuple(xyz(obj.JointPoint)),
+        return (tuple(feature_key(f) for f in obj.Inputs), tuple(xyz(obj.JointPoint)),
                 obj.Tolerance, obj.Clearance.Value, str(obj.JointMode))
 
     def mustExecute(self, obj):

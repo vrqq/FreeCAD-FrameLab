@@ -31,8 +31,8 @@ class ClearanceTests(unittest.TestCase):
             self.assertEqual(trim.ErrorMsg, '')
             self.assertIs(trim.Proxy._prepared, prepared)
             self.assertTrue(trim.Shape.isValid())
-            self.assertLess(trim.Shape.common(target.Shape).Volume, 1e-6)
-            self.assertAlmostEqual(trim.Shape.distToShape(target.Shape)[0], gap, places=5)
+            self.assertLess(stock.Shape.common(target.Shape).Volume, 1e-6)
+            self.assertAlmostEqual(stock.Shape.distToShape(target.Shape)[0], gap, places=5)
         self.assertIsNotNone(prepared.offset_cache)
 
     def test_round_holes_shrink_close_and_expand(self):
@@ -50,12 +50,12 @@ class ClearanceTests(unittest.TestCase):
         trim = add_auto_trim(stock, target, clearance=1, planar_cut=False)
         self.assertEqual(trim.ErrorMsg, '')
         self.assertEqual(len(trim.Shape.Solids), 3)  # Includes material inside the bore.
-        self.assertTrue(trim.Shape.isInside(App.Vector(), 1e-7, True))
+        self.assertTrue(stock.Shape.isInside(App.Vector(), 1e-7, True))
         trim.Clearance = 5
         self.doc.recompute()
         self.assertEqual(trim.ErrorMsg, '')
         self.assertEqual(len(trim.Shape.Solids), 2)
-        self.assertFalse(trim.Shape.isInside(App.Vector(), 1e-7, True))
+        self.assertFalse(stock.Shape.isInside(App.Vector(), 1e-7, True))
 
     def test_end_cap_guard_keeps_round_clearance(self):
         target = Part.makeBox(10, 10, 10)
@@ -79,7 +79,8 @@ class ClearanceTests(unittest.TestCase):
         self.doc.recompute()
         self.assertIs(trim.Proxy._prepared, first)
         self.check(trim, 7600, count=2)
-        target.Placement = App.Placement(App.Vector(0, 0, 5), App.Rotation(App.Vector(0, 0, 1), 13))
+        target.MapMode = 'Deactivated'
+        target.Placement = App.Placement(App.Vector(0, 0, 5), App.Rotation(App.Vector(0, 0, 1), 13)).multiply(target.Placement)
         self.doc.recompute()
         self.assertIsNot(trim.Proxy._prepared, first)
         self.assertEqual(trim.ErrorMsg, '')

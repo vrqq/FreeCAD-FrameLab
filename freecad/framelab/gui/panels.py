@@ -116,7 +116,7 @@ class CreateBodyPanel(InitFields, Panel):
                 self.doc.recompute()
                 for body in self.bodies:
                     if body.Tip.ErrorMsg:
-                        raise ValueError(body.BasePath[0].Label + ": " + body.Tip.ErrorMsg)
+                        raise ValueError(body.Label + ": " + body.Tip.ErrorMsg)
             self.message.clear()
             return True
         except Exception as error:

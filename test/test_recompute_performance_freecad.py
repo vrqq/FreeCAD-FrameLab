@@ -79,7 +79,8 @@ class RecomputeTests(unittest.TestCase):
     def test_target_pose_clearance_error_and_recovery(self):
         trim = add_auto_trim(self.stock, self.target, clearance=1)
         self.assertAlmostEqual(trim.Shape.Volume, 3900, places=3)
-        self.target.Placement.Base.y = 10
+        self.target.MapMode = 'Deactivated'
+        self.target.Placement.Base.y += 10
         self.doc.recompute()
         self.assertAlmostEqual(trim.Shape.Volume, 4900, places=3)
         trim.Clearance = 2
@@ -108,6 +109,7 @@ class RecomputeTests(unittest.TestCase):
         self.assertGreater(ctrl.Generation, generation)
         self.assertEqual(ctrl.ErrorMsg, '')
         generation = ctrl.Generation
+        third.MapMode = 'Deactivated'
         third.Placement.Base.x = 10
         self.doc.recompute()
         self.assertGreater(ctrl.Generation, generation)

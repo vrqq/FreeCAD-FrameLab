@@ -5,6 +5,7 @@ import FreeCADGui as Gui
 
 from ..core.api import steps, move_feature, remove_feature
 from ..core.feature import body_of
+from ..core.context import is_part
 from ..misc.resources import as_icon
 
 
@@ -93,9 +94,10 @@ def line_from_points():
         points.extend((selection.Object, [name]) for name in (selection.SubElementNames or [""]))
     if len(points) != 2:
         raise ValueError("Select two point objects or two vertices")
-    parent = Gui.activeDocument().activeView().getActiveObject("part")
-    if parent is not None and parent.TypeId != "App::Part":
-        raise ValueError("The active container must be an App::Part")
+    view = Gui.activeDocument().activeView()
+    parent = view.getActiveObject('assembly') or view.getActiveObject('part')
+    if parent is not None and not is_part(parent):
+        raise ValueError("The active container must be a Part or Assembly")
     _select(create_line(*points, parent=parent))
 
 

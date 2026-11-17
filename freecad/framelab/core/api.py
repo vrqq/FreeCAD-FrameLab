@@ -3,6 +3,7 @@
 import FreeCAD as App
 
 from .feature import PostFeature, body_of
+from .context import is_part, parent_of
 from .transaction import transaction
 
 
@@ -42,7 +43,7 @@ def _creation_parent(parent, *inputs):
     Part -> new Body -> Sketch -> Part would otherwise form a cycle.
     Unsupported or unsafe containers fall back directly to the document root.
     """
-    if parent is None or parent.TypeId not in ("App::Part", "App::DocumentObjectGroup"):
+    if not (is_part(parent) or (parent is not None and parent.isDerivedFrom('App::DocumentObjectGroup'))):
         return None
     dependencies = set(inputs)
     for obj in inputs:
@@ -91,7 +92,7 @@ def create_body(base_path, profil, *, parent=None, name="ProfileBody",
     source = link[0]
     doc = source.Document
     if parent is None:
-        parent = source.getParentGroup() or source.getParentGeoFeatureGroup()
+        parent = parent_of(source)
     if profil.Document != doc or (parent and parent.Document != doc):
         raise ValueError("Path, Profil and parent must belong to the same document")
     parent = _creation_parent(parent, source, profil)
@@ -101,12 +102,12 @@ def create_body(base_path, profil, *, parent=None, name="ProfileBody",
         if App.GuiUp:
             from ..gui.rendering import configure
             configure(body.ViewObject)
-        # if App.GuiUp:
-        #     body.ViewObject.SelectionStyle = "BoundBox"
+            body.ViewObject.SelectionStyle = "BoundBox"
         body.addProperty("App::PropertyBool", "FrameLabBody", "FrameLab")
         body.FrameLabBody = True
         body.setEditorMode("FrameLabBody", 2)
-        body.addProperty("App::PropertyLinkSubGlobal", "BasePath", "FrameLab")
+        body.addProperty("App::PropertyLinkSubGlobal", "BasePath", "FrameLab",
+                         "Internal source path; consumers use PostFeature output data", 4)
         body.BasePath = link
         if parent:
             try:
@@ -173,10 +174,10 @@ def path_reference(paths, *, parent=None, profil=None):
     directions = []
     for source, names in paths:
         edge = base_path_edge(source, names)
-        container = parent or source.getParentGroup() or source.getParentGeoFeatureGroup()
+        container = parent or parent_of(source)
         container = _creation_parent(container, source, *([profil] if profil is not None else []))
         scope = container
-        if scope is not None and scope.TypeId != "App::Part":
+        if scope is not None and not is_part(scope):
             scope = scope.getParentGeoFeatureGroup()
         transform = (scope.getGlobalPlacement().inverse() if scope else App.Placement()).multiply(
             source.getGlobalPlacement()).multiply(source.Placement.inverse())
@@ -198,7 +199,7 @@ def create_bodies(base_paths, profil, **parameters):
         doc.recompute()
         for body in bodies:
             if body.Tip.ErrorMsg:
-                raise ValueError(body.BasePath[0].Label + ": " + body.Tip.ErrorMsg)
+                raise ValueError(body.Label + ": " + body.Tip.ErrorMsg)
     return bodies
 
 

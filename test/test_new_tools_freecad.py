@@ -72,10 +72,11 @@ class NewToolsTests(unittest.TestCase):
             self.check(trim, volume)
             trim.KeepEnd = 'Start'
         trim.Clearance = 0
-        target.Placement.Base.z = 10
+        target.MapMode = 'Deactivated'
+        target.Placement.Base.z += 10
         self.doc.recompute()
         self.check(trim, 5000)
-        target.Placement.Base.x = 100
+        target.Placement.Base.x += 100
         self.doc.recompute()
         self.check(trim, 10000)
 
@@ -158,8 +159,8 @@ class NewToolsTests(unittest.TestCase):
         trim = add_auto_trim(stock, target, clearance=1)
         self.assertEqual(trim.ErrorMsg, '')
         self.assertTrue(trim.Shape.isValid())
-        self.assertLess(trim.Shape.common(target.Shape).Volume, 1e-6)
-        self.assertAlmostEqual(trim.Shape.distToShape(target.Shape)[0], 1, places=5)
+        self.assertLess(stock.Shape.common(target.Shape).Volume, 1e-6)
+        self.assertAlmostEqual(stock.Shape.distToShape(target.Shape)[0], 1, places=5)
 
     def test_target_errors_clear_shape_and_recover(self):
         body, target = self.pair()

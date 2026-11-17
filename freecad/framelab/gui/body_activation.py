@@ -13,7 +13,9 @@ from PySide import QtCore, QtGui as QtWidgets
 def activate_body(body):
     doc = Gui.getDocument(body.Document.Name)
     view = doc.activeView()
-    view.setActiveObject("part", body.getParentGeoFeatureGroup())
+    parent = body.getParentGeoFeatureGroup()
+    view.setActiveObject('assembly', parent if parent and parent.isDerivedFrom('Assembly::AssemblyObject') else None)
+    view.setActiveObject("part", parent)
     view.setActiveObject("pdbody", body)
 
 

@@ -9,16 +9,12 @@ import Part
 
 from .feature import path_geometry_key, placement_key
 from .geometry import base_path_edge
-
-
-def scope_of(obj):
-    parent = obj.getParentGeoFeatureGroup()
-    return parent.getGlobalPlacement() if parent else App.Placement()
+from .context import parent_of, scope_of, shape_to_scope
 
 
 class PathReference:
     def __init__(self, obj):
-        obj.addProperty('App::PropertyLinkSubGlobal', 'BasePath', 'FrameLab')
+        obj.addProperty('App::PropertyLinkSubGlobal', 'BasePath', 'FrameLab', '', 4)
         obj.addProperty('App::PropertyString', 'ErrorMsg', 'FrameLab')
         obj.setEditorMode('ErrorMsg', 1)
         obj.Proxy = self
@@ -42,9 +38,7 @@ class PathReference:
         try:
             source, names = obj.BasePath
             edge = base_path_edge(source, names)
-            transform = scope_of(obj).inverse().multiply(source.getGlobalPlacement()).multiply(
-                source.Placement.inverse())
-            local = edge.transformed(transform.toMatrix(), True)
+            local = edge.transformed(shape_to_scope(source, obj).toMatrix(), True)
             # This helper has one stable Edge1 of its own. Carrying the source
             # element map makes attachment lose Edge1 when BasePath is retargeted.
             obj.Shape = local.Curve.toShape(local.FirstParameter, local.LastParameter)
@@ -64,6 +58,7 @@ class PathReference:
         self._key = None
 
     def onDocumentRestored(self, obj):
+        obj.setEditorMode('BasePath', 2)
         self.loads(None)
 
 
@@ -75,7 +70,7 @@ def attach_body(body):
     PathReference(reference)
     reference.Label = body.Label + ' BasePath'
     reference.BasePath = body.BasePath
-    parent = body.getParentGroup() or body.getParentGeoFeatureGroup()
+    parent = parent_of(body)
     if parent:
         parent.addObject(reference)
     reference.Proxy.execute(reference)
@@ -99,6 +94,14 @@ def attachment_frame(body):
     reference = body.BasePathReference
     if reference is None:
         raise ValueError('BasePath attachment reference is missing')
+    # Reparenting an existing Body (e.g. Part -> Assembly) must also move its
+    # coordinate adapter. It remains a sibling, so no Body dependency is added.
+    parent, old_parent = parent_of(body), parent_of(reference)
+    if old_parent != parent:
+        if old_parent:
+            old_parent.removeObject(reference)
+        if parent:
+            parent.addObject(reference)
     if reference.BasePath != body.BasePath:
         reference.BasePath = body.BasePath
     reference.Proxy.execute(reference)

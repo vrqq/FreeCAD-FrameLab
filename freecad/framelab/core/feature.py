@@ -5,7 +5,8 @@ import json
 import FreeCAD as App
 import Part
 
-from .geometry import solid
+from .geometry import solid, solids, vector
+from .context import parent_of, scope_of
 
 
 def placement_key(placement):
@@ -20,11 +21,13 @@ def body_of(obj):
 
 
 def body_snapshot(obj):
+    """Internal Init dependency key; external consumers use feature_key."""
     body = body_of(obj)
     link = body.BasePath
     source = link[0] if link else None
     parent = body.getParentGeoFeatureGroup()
     return (placement_key(body.getGlobalPlacement()),
+            getattr(parent_of(body), 'Name', None),
             placement_key(parent.getGlobalPlacement()) if parent else (),
             (source.Name, tuple(link[1]), path_geometry_key(source, link[1]),
              placement_key(source.getGlobalPlacement())) if source else None)
@@ -65,6 +68,7 @@ def feature_key(obj):
     if obj is None:
         return None
     return (obj.Name, getattr(obj.getParentGeoFeatureGroup(), "Name", None),
+            placement_key(scope_of(obj)),
             obj.Shape.hashCode(), getattr(obj, "ProcessData", ""), getattr(obj, "ErrorMsg", ""))
 
 
@@ -100,7 +104,7 @@ class PostFeature:
             if key is not None:
                 return (key != getattr(self, "_input_key", None)
                         or self.output_key(obj) != getattr(self, "_output_key", None))
-            return self._snapshot != body_snapshot(obj)
+            return self._snapshot != self.dependency_key(obj)
         except Exception:
             # Malformed Body inputs still need execute() to clear stale Shape
             # and publish ErrorMsg; the Body does not touch its member Init.
@@ -114,7 +118,26 @@ class PostFeature:
         parameters = self.parameters(obj)
         if parameters is None:
             return None
-        return (body_snapshot(obj), feature_key(obj.BaseFeature), parameters)
+        return self.dependency_key(obj), parameters
+
+    def dependency_key(self, obj):
+        return placement_key(scope_of(obj)), feature_key(obj.BaseFeature)
+
+    def path_endpoints(self, obj):
+        """Public feature output for joint consumers; never exposes Body.BasePath.
+
+        Init publishes original endpoints in Body coordinates. Every machining
+        step carries them forward, independently of its shortened interval.
+        """
+        if obj.ErrorMsg:
+            raise UpstreamError(obj.Label + ': ' + obj.ErrorMsg)
+        data = json.loads(obj.ProcessData)
+        if data.get('path_type', 'Line') != 'Line':
+            raise ValueError('AutoMiterJoint currently supports nonzero straight BasePaths')
+        if 'path_endpoints' not in data:
+            raise ValueError(obj.Label + ': recompute Init to publish BasePath endpoints')
+        pose = scope_of(obj)
+        return [pose.multVec(vector(p)) for p in data['path_endpoints']]
 
     def output_key(self, obj):
         # Undo/redo or external Shape edits must not reuse an unrelated result.
@@ -150,14 +173,10 @@ class PostFeature:
             if "*" not in self.material_categories and category not in self.material_categories:
                 raise ValueError(f"{self.kind} does not support material category {category}")
             shape, data = self.compute(obj, previous)
-            if self.allow_multiple_solids:
-                from .geometry import solids
-                obj.Shape = solids(shape)
-            else:
-                obj.Shape = solid(shape)
+            obj.Shape = (solids if self.allow_multiple_solids else solid)(shape)
             obj.ProcessData = json.dumps(data, ensure_ascii=False)
             obj.ErrorMsg = ""
-            self._snapshot = body_snapshot(obj)
+            self._snapshot = self.dependency_key(obj)
         except Exception as error:
             self._snapshot = None
             message = str(error) or type(error).__name__
@@ -167,7 +186,12 @@ class PostFeature:
             obj.ErrorMsg = message
             if changed and not isinstance(error, UpstreamError):
                 App.Console.PrintWarning(f"FrameLab {obj.Label}: {message}\n")
-        self._input_key = key
+        # Init may reposition its attached Body. Store the resulting signature
+        # once here, rather than making each subclass repair the cache.
+        try:
+            self._input_key = self.input_key(obj)
+        except Exception:
+            self._input_key = key
         self._output_key = self.output_key(obj)
 
     def onDocumentRestored(self, obj):

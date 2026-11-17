@@ -92,6 +92,7 @@ class CoreTests(unittest.TestCase):
         self.doc.recompute()
         self.valid(self.body.Tip, 40000)
         before = self.body.Tip.Shape.CenterOfMass
+        self.body.MapMode = 'Deactivated'
         self.body.Placement.Base = App.Vector(100, 0, 0)
         self.doc.recompute()
         self.assertLess((self.body.Tip.Shape.CenterOfMass - before).Length, 1e-7)
@@ -103,11 +104,12 @@ class CoreTests(unittest.TestCase):
         part.addObject(self.line)
         self.line.Placement.Base = App.Vector(5, 0, 0)
         b = create_body(self.line, self.profil, parent=part)
-        self.assertAlmostEqual(b.Tip.Shape.CenterOfMass.x, 5)
+        self.assertAlmostEqual(b.Tip.Shape.CenterOfMass.x, 0)
+        self.assertAlmostEqual(b.getGlobalPlacement().Base.x, 55)
         part.Placement.Base = App.Vector(90, 0, 0)
         self.doc.recompute()
-        self.assertAlmostEqual(b.Tip.Shape.CenterOfMass.x, 5)
-        self.assertAlmostEqual(b.Tip.getGlobalPlacement().Base.x, 90)
+        self.assertAlmostEqual(b.Tip.Shape.CenterOfMass.x, 0)
+        self.assertAlmostEqual(b.Tip.getGlobalPlacement().Base.x, 95)
 
     def test_hollow_profile_and_live_sketch(self):
         import Sketcher
@@ -146,7 +148,7 @@ class CoreTests(unittest.TestCase):
         consumer.Input = self.body.Tip
         consumer.Proxy = PlacementConsumer()
         self.doc.recompute()
-        self.body.Placement.Base = App.Vector(17, 23, 5)
+        self.body.AttachmentOffset.Base = App.Vector(17, 23, 5)
         self.doc.recompute()
         self.assertLess((consumer.Position - App.Vector(17, 23, 5)).Length, 1e-7)
 
@@ -222,7 +224,8 @@ class CoreTests(unittest.TestCase):
         self.line.Shape = Part.makeLine(App.Vector(20, 30, 40), App.Vector(80, 30, 120))
         p = rectangle_profil(self.doc, 20, 20, wall=2)
         b = create_body(self.line, p, offset=App.Vector(2, -3, 0), angle=23)
-        b.Placement = App.Placement(App.Vector(17, 2, -9), App.Rotation(App.Vector(1, 1, 0), 37))
+        b.MapMode = 'Deactivated'
+        b.Placement = App.Placement(App.Vector(17, 2, -9), App.Rotation(App.Vector(1, 1, 0), 37)).multiply(b.Placement)
         m = add_miter(b, plane_normal=App.Vector(1, 0.5, 1))
         self.valid(m)
         self.complete_miter_cap(m, 144)

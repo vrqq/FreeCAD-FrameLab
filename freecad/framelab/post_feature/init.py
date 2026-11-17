@@ -5,8 +5,9 @@ import json
 import FreeCAD as App
 import Part
 
-from ..core.feature import PostFeature, body_of
-from ..core.geometry import path_edge, path_frame, section_face, sweep_section, vector, xyz
+from ..core.feature import PostFeature, body_of, body_snapshot
+from ..core.context import parent_of, scope_of
+from ..core.geometry import path_edge, edge_frame, section_face, sweep_section, vector, xyz
 
 
 class Init(PostFeature):
@@ -25,10 +26,19 @@ class Init(PostFeature):
     def compute(self, obj, previous):
         body = body_of(obj)
         edge = path_edge(body)
-        frame, length = path_frame(body, obj.ReferenceDirection)
+        container = getattr(parent_of(body), 'Name', None)
+        before = json.loads(obj.ProcessData)
+        if 'reference_container' in before and before['reference_container'] != container:
+            # Native reparenting may eject both Body and support to root.
+            # Persist the old reference direction, independent of either parent.
+            obj.ReferenceDirection = scope_of(body).Rotation.inverted().multVec(
+                vector(before['reference_direction_world']))
+        inverse = None
         if 'BasePathReference' in body.PropertiesList:
             from ..core.attachment import attachment_frame
             inverse = attachment_frame(body).inverse()
+        frame, length = edge_frame(edge, obj.ReferenceDirection)
+        if inverse is not None:
             frame = inverse.multiply(frame)
             edge.Placement = inverse.multiply(edge.Placement)
         face = section_face(obj.Profil.Shape)
@@ -48,17 +58,16 @@ class Init(PostFeature):
                 "offset": xyz(offset), "angle": obj.Angle.Value,
                 "frame_origin": xyz(frame.Base), "frame_rotation": list(frame.Rotation.Q),
                 "start": 0.0, "end": length, "operations": [],
-                "path_type": "Line" if straight else "Curve"}
+                "path_type": "Line" if straight else "Curve",
+                "reference_container": container,
+                "reference_direction_world": xyz(scope_of(body).Rotation.multVec(obj.ReferenceDirection)),
+                "path_endpoints": [xyz(edge.valueAt(p)) for p in
+                                   (edge.FirstParameter, edge.LastParameter)]}
         return shape, data
 
-    def execute(self, obj):
-        super().execute(obj)
-        # Attachment can update Body.Placement during compute. Cache the final
-        # input signature so the next idle recompute does not rebuild Init.
-        try:
-            self._input_key = self.input_key(obj)
-        except Exception:
-            pass
+    def onDocumentRestored(self, obj):
+        body_of(obj).setEditorMode('BasePath', 2)
+        super().onDocumentRestored(obj)
 
     def parameters(self, obj):
         profil = obj.Profil
@@ -73,5 +82,5 @@ class Init(PostFeature):
                           placement_key(body.AttachmentOffset),
                           tuple((o.Name, tuple(names)) for o, names in body.AttachmentSupport),
                           getattr(body.BasePathReference, 'Name', None))
-        return (section, obj.AlignmentId, tuple(obj.Offset), obj.Angle.Value,
+        return (body_snapshot(obj), section, obj.AlignmentId, tuple(obj.Offset), obj.Angle.Value,
                 tuple(obj.ReferenceDirection), attachment)

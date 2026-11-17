@@ -3,6 +3,8 @@
 import FreeCAD as App
 import Part
 
+from .context import shape_to_scope
+
 TOLERANCE = 1e-7
 
 
@@ -12,6 +14,12 @@ def vector(values):
 
 def xyz(value):
     return [value.x, value.y, value.z]
+
+
+def placed(shape, placement):
+    result = shape.copy()
+    result.Placement = placement.multiply(result.Placement)
+    return result
 
 
 def solid(shape):
@@ -83,17 +91,16 @@ def path_edge(body):
         raise ValueError("BasePath is missing")
     source, names = link
     edge = base_path_edge(source, names)
-    # Shape contains the source's own Placement, but not ancestor Parts.
-    parent = body.getParentGeoFeatureGroup()
-    scope = parent.getGlobalPlacement() if parent else App.Placement()
-    transform = scope.inverse().multiply(source.getGlobalPlacement()).multiply(
-        source.Placement.inverse())
-    edge.Placement = transform.multiply(edge.Placement)
+    edge.Placement = shape_to_scope(source, body).multiply(edge.Placement)
     return edge
 
 
 def path_frame(body, reference):
-    edge = path_edge(body)
+    return edge_frame(path_edge(body), reference)
+
+
+def edge_frame(edge, reference):
+    """Starting section frame; callers may reuse an already resolved edge."""
     start = edge.valueAt(edge.FirstParameter)
     z = edge.tangentAt(edge.FirstParameter)
     z.normalize()
@@ -103,13 +110,6 @@ def path_frame(body, reference):
     x.normalize()
     rotation = App.Rotation(x, z.cross(x), z, "ZXY")
     return App.Placement(start, rotation), edge.Length
-
-
-def line_frame(body, reference):
-    """Straight-only frame for callers whose algorithms require a prism."""
-    if not isinstance(path_edge(body).Curve, Part.Line):
-        raise ValueError("This operation requires a straight BasePath")
-    return path_frame(body, reference)
 
 
 def sweep_section(face, edge):

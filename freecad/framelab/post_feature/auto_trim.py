@@ -30,14 +30,8 @@ import math
 import FreeCAD as App
 import Part
 
-from ..core.feature import PostFeature, UpstreamError, body_of, body_snapshot, feature_key
-from ..core.geometry import TOLERANCE, solids, vector, xyz
-
-
-def placed(shape, placement):
-    result = shape.copy()
-    result.Placement = placement.multiply(result.Placement)
-    return result
+from ..core.feature import PostFeature, UpstreamError, body_of, feature_key
+from ..core.geometry import TOLERANCE, solids, vector, xyz, placed
 
 
 def _planar_frame(stock, target, start, end, keep_end):
@@ -269,19 +263,9 @@ class AutoTrim(PostFeature):
         obj.PlanarCut = True
         obj.addProperty("App::PropertyEnumeration", "KeepEnd", "AutoTrim")
         obj.KeepEnd = ["Start", "End"]
-        self._target_snapshot = None
-
-    def target_snapshot(self, obj):
-        target = obj.Target
-        if target is None:
-            return None
-        return (target.Name, body_snapshot(target), target.Shape.hashCode(), target.ErrorMsg)
 
     def parameters(self, obj):
-        return (self.target_snapshot(obj), obj.Clearance.Value, obj.PlanarCut, str(obj.KeepEnd))
-
-    def mustExecute(self, obj):
-        return super().mustExecute(obj)
+        return (feature_key(obj.Target), obj.Clearance.Value, obj.PlanarCut, str(obj.KeepEnd))
 
     def compute(self, obj, previous):
         target = obj.Target
@@ -311,13 +295,8 @@ class AutoTrim(PostFeature):
         data.setdefault("operations", []).append({"type": self.kind, "target": target.Name,
             "clearance": obj.Clearance.Value, "planar_cut": obj.PlanarCut,
             "keep_end": str(obj.KeepEnd), "plane_origin": xyz(point) if point is not None else None})
-        self._target_snapshot = self.target_snapshot(obj)
         return result, data
 
     def loads(self, state):
         super().loads(state)
-        self._target_snapshot = None
         self._geometry_key = self._prepared = None
-
-    def onDocumentRestored(self, obj):
-        self.loads(None)
