@@ -31,7 +31,7 @@ def body_snapshot(obj):
 
 
 def path_geometry_key(source, names):
-    """Track the selected straight edge, not every other edge of its Sketch.
+    """Track the selected edge, not every other edge of its Sketch.
 
     Sketch recomputes rebuild OCC topology even when this edge is unchanged;
     hashCode alone is therefore not a geometric change detector for a Line.
@@ -44,6 +44,20 @@ def path_geometry_key(source, names):
         if edge.ShapeType == "Edge" and isinstance(edge.Curve, Part.Line):
             return tuple(tuple(round(v, 10) for v in vertex.Point)
                          for vertex in (edge.Vertexes[0], edge.Vertexes[-1]))
+        if edge.ShapeType == 'Edge':
+            curve = edge.Curve
+            point_key = lambda p: tuple(round(v, 10) for v in p)
+            interval = (round(edge.FirstParameter, 10), round(edge.LastParameter, 10))
+            if isinstance(curve, Part.BSplineCurve):
+                return ('BSpline', interval, curve.Degree, curve.isPeriodic(),
+                        tuple(point_key(p) for p in curve.getPoles()),
+                        tuple(round(v, 10) for v in curve.getKnots()),
+                        tuple(curve.getMultiplicities()),
+                        tuple(round(v, 10) for v in curve.getWeights()))
+            if isinstance(curve, Part.Circle):
+                return ('Circle', interval, point_key(curve.Center), point_key(curve.Axis),
+                        round(curve.Radius, 10), point_key(curve.value(0)),
+                        point_key(curve.value(1)))
     return shape.hashCode()
 
 

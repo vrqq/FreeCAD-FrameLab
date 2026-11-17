@@ -45,7 +45,7 @@ class SketchBodyCreationTests(unittest.TestCase):
         middle = edge.CenterOfMass
         if parent:
             middle = parent.getGlobalPlacement().multVec(middle)
-        actual = body.getGlobalPlacement().multVec(body.Shape.CenterOfMass)
+        actual = body.getGlobalPlacement().multVec(body.Tip.Shape.CenterOfMass)
         self.assertLess((middle - actual).Length, 1e-5)
         for obj in (self.frame, self.sketch, body, body.Tip):
             obj.OutListRecursive

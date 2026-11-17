@@ -74,11 +74,12 @@ def _rewire(body, order):
 
 def create_body(base_path, profil, *, parent=None, name="ProfileBody",
                 alignment_id="center", offset=None, angle=0, reference_direction=None,
-                recompute=True):
+                recompute=True, attach=True):
     """Create Body + Init from an object or (object, ['EdgeN']) LinkSub.
 
-    BasePath is resolved in the containing Part's coordinates. Body.Placement
-    is an additional user transform, so moving the Body moves its stock.
+    The Body is natively attached to BasePath; Placement shows the path pose
+    and AttachmentOffset provides manual adjustments. attach=False retains
+    the legacy container-coordinate geometry and additive Body placement.
     By default, place the Body beside the source in its actual tree container.
     An explicit parent overrides that choice. Unsupported/unsafe containers or
     failed insertion fall back directly to the document root. The initial Label
@@ -123,13 +124,16 @@ def create_body(base_path, profil, *, parent=None, name="ProfileBody",
         init.Angle = angle
         if reference_direction is None:
             # Pick a stable initial X; later edits use the explicit property.
-            from .geometry import line_frame
+            from .geometry import path_frame
             reference_direction = App.Vector(1, 0, 0)
             try:
-                line_frame(body, reference_direction)
+                path_frame(body, reference_direction)
             except ValueError:
                 reference_direction = App.Vector(0, 1, 0)
         init.ReferenceDirection = reference_direction
+        if attach:
+            from .attachment import attach_body
+            attach_body(body)
         _view(init)
         body.Tip = init
         _check_cycles(body)
@@ -140,9 +144,8 @@ def create_body(base_path, profil, *, parent=None, name="ProfileBody",
 
 
 def validate_base_paths(base_paths):
-    """Normalize and deduplicate explicit straight edges in one document."""
-    import Part
-    from .geometry import TOLERANCE
+    """Normalize and deduplicate explicit open edges in one document."""
+    from .geometry import base_path_edge
     paths, seen = [], set()
     for path in base_paths:
         source, names = path if isinstance(path, tuple) else (path, [""])
@@ -150,29 +153,26 @@ def validate_base_paths(base_paths):
         if paths and source.Document != paths[0][0].Document:
             raise ValueError("BasePaths must belong to the same document")
         if len(names) != 1 or (names[0] and not (names[0].startswith("Edge") and names[0][4:].isdigit())):
-            raise ValueError("Select Lines or individual straight edges")
-        if not hasattr(source, "Shape"):
-            raise ValueError(source.Label + ": BasePath must have a straight edge")
-        shape = source.Shape.getElement(names[0]) if names[0] else source.Shape
-        if shape.ShapeType != "Edge" and len(shape.Edges) == 1:
-            shape = shape.Edges[0]
-        if shape.ShapeType != "Edge" or not isinstance(shape.Curve, Part.Line) or shape.Length <= TOLERANCE:
-            raise ValueError(source.Label + ": select a nonzero Line or individual straight edges")
+            raise ValueError("Select individual Line, Arc or BSpline edges")
+        try:
+            base_path_edge(source, names)
+        except ValueError as error:
+            raise ValueError(source.Label + ": " + str(error)) from error
         key = (source.Name, names[0] or "Edge1")
         if key not in seen:
             paths.append((source, names))
             seen.add(key)
     if not paths:
-        raise ValueError("Select one or more Lines or straight edges")
+        raise ValueError("Select one or more open BasePath edges")
     return paths
 
 
 def path_reference(paths, *, parent=None, profil=None):
     """Choose one initial X reference suitable for all selected path directions."""
-    from .geometry import TOLERANCE
+    from .geometry import TOLERANCE, base_path_edge
     directions = []
     for source, names in paths:
-        edge = source.Shape.getElement(names[0]) if names[0] else source.Shape.Edges[0]
+        edge = base_path_edge(source, names)
         container = parent or source.getParentGroup() or source.getParentGeoFeatureGroup()
         container = _creation_parent(container, source, *([profil] if profil is not None else []))
         scope = container
@@ -181,7 +181,7 @@ def path_reference(paths, *, parent=None, profil=None):
         transform = (scope.getGlobalPlacement().inverse() if scope else App.Placement()).multiply(
             source.getGlobalPlacement()).multiply(source.Placement.inverse())
         directions.append(transform.Rotation.multVec(
-            edge.Vertexes[-1].Point - edge.Vertexes[0].Point).normalize())
+            edge.tangentAt(edge.FirstParameter)).normalize())
     candidates = [App.Vector(1, 0, 0), App.Vector(0, 1, 0), App.Vector(0, 0, 1)]
     candidates.extend(App.Vector(1, n, n * n) for n in range(1, len(paths) + 2))
     return next(v for v in candidates if all(v.cross(d).Length > TOLERANCE for d in directions))
@@ -200,6 +200,62 @@ def create_bodies(base_paths, profil, **parameters):
             if body.Tip.ErrorMsg:
                 raise ValueError(body.BasePath[0].Label + ": " + body.Tip.ErrorMsg)
     return bodies
+
+
+def attach_bodies(bodies):
+    """Upgrade legacy Bodies, preserving their world pose and machining history."""
+    from .attachment import attach_body, attachment_frame
+    bodies = list(bodies)
+    if not bodies:
+        return
+    doc = bodies[0].Document
+    if any(b.Document != doc or b.TypeId != 'PartDesign::Body'
+           or not getattr(b, 'FrameLabBody', False) for b in bodies):
+        raise ValueError('Select FrameLab Bodies from one document')
+    # Do not use an upgrade to implicitly resolve an unfinished source edit.
+    # In particular, a Sketch's changed attachment may no longer match the
+    # stored Init geometry or an explicitly positioned joint controller.
+    import json
+    from .geometry import path_frame, vector
+    for body in bodies:
+        if 'BasePathReference' in body.PropertiesList:
+            continue
+        history = steps(body)
+        if not history or any(f.ErrorMsg for f in history):
+            raise ValueError(body.Label + ': resolve existing PostFeature errors before attaching')
+        init = history[0]
+        data = json.loads(init.ProcessData)
+        frame, length = path_frame(body, init.ReferenceDirection)
+        old_frame = App.Placement(vector(data['frame_origin']), App.Rotation(*data['frame_rotation']))
+        if (not frame.isSame(old_frame, 1e-6)
+                or abs(length - data['end']) > 1e-6):
+            raise ValueError(body.Label + ': BasePath changed; recompute and resolve its history before attaching')
+    with transaction(doc, 'Attach profile Bodies to BasePath'):
+        for body in bodies:
+            if 'BasePathReference' in body.PropertiesList:
+                continue
+            old = App.Placement(body.Placement)
+            links = [o for o in doc.Objects if o.TypeId == 'App::Link'
+                     and o.LinkedObject == body and not o.LinkTransform]
+            if any(o.ElementCount for o in links):
+                raise ValueError('Expand linked arrays before migrating their source Body')
+            attach_body(body)
+            frame = attachment_frame(body)
+            body.AttachmentOffset = frame.inverse().multiply(old).multiply(frame)
+            attachment_frame(body)
+            # LinkTransform=False replaces the source's Placement. Its local
+            # instance pose must therefore follow the same change of basis.
+            basis = old.inverse().multiply(body.Placement)
+            for link in links:
+                link.LinkPlacement = link.LinkPlacement.multiply(basis)
+            for feature in steps(body):
+                feature.touch()
+            _check_cycles(body)
+        doc.recompute()
+        for body in bodies:
+            for feature in steps(body):
+                if feature.ErrorMsg:
+                    raise ValueError(body.Label + ': ' + feature.ErrorMsg)
 
 
 def add_post_feature(body, proxy_class, *, name=None, **properties):

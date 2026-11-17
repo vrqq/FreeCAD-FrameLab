@@ -147,7 +147,7 @@ def _init_prism(target, transform):
     if getattr(target.Proxy, "kind", None) != "Init":
         return None
     data = json.loads(target.ProcessData)
-    if data.get("operations"):
+    if data.get("operations") or data.get('path_type', 'Line') != 'Line':
         return None
     axis = App.Rotation(*data["frame_rotation"]).multVec(App.Vector(0, 0, 1))
     base = vector(data["frame_origin"]) + axis * data["start"]
@@ -294,6 +294,8 @@ class AutoTrim(PostFeature):
             raise UpstreamError(target.Label + ": " + target.ErrorMsg)
         transform = body.getGlobalPlacement().inverse().multiply(target_body.getGlobalPlacement())
         data = json.loads(previous.ProcessData)
+        if obj.PlanarCut and data.get('path_type', 'Line') != 'Line':
+            raise ValueError('Planar AutoTrim currently requires a straight BasePath; use Boolean mode')
         tangent = App.Rotation(*data["frame_rotation"]).multVec(App.Vector(0, 0, 1))
         origin = vector(data["frame_origin"])
         geometry_key = (feature_key(previous), feature_key(target), tuple(transform.toMatrix().A))

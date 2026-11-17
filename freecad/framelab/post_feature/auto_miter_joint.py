@@ -79,6 +79,13 @@ def _endpoints(feature):
     edge = shape.Edges[0]
     if not isinstance(edge.Curve, Part.Line) or edge.Length <= TOLERANCE:
         raise ValueError("AutoMiterJoint currently supports nonzero straight BasePaths")
+    if 'BasePathReference' in body.PropertiesList:
+        from ..core.attachment import attachment_frame
+        # Derive endpoints from the source, not a shortened machining interval.
+        frame = attachment_frame(body)
+        local = body.BasePathReference.Shape
+        transform = body.getGlobalPlacement().multiply(frame.inverse())
+        return [transform.multVec(v.Point) for v in (local.Vertexes[0], local.Vertexes[-1])]
     parent = body.getParentGeoFeatureGroup()
     scope = parent.getGlobalPlacement() if parent else App.Placement()
     transform = body.getGlobalPlacement().multiply(scope.inverse()).multiply(
@@ -386,7 +393,12 @@ class AutoMiterJoint(PostFeature):
             raise ValueError("Controller.Inputs must contain this step's BaseFeature")
         if ctrl.Proxy._results is None:
             raise ValueError("AutoMiterJoint controller needs recomputing")
-        shape = _placed(ctrl.Proxy._results[previous.Name], body_of(obj).getGlobalPlacement().inverse())
+        # PartDesign overwrites the assigned Shape.Placement. Bake the inverse
+        # Body pose into geometry, rather than losing it during assignment.
+        # A rigid copy preserves planes/cylinders needed by subsequent joints;
+        # transformGeometry converts these surfaces to splines.
+        shape = ctrl.Proxy._results[previous.Name].transformed(
+            body_of(obj).getGlobalPlacement().inverse().toMatrix(), True)
         data = json.loads(previous.ProcessData)
         operation = dict(ctrl.Proxy._records[previous.Name], controller=ctrl.Name)
         data.setdefault("operations", []).append(operation)

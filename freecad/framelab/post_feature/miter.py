@@ -24,6 +24,8 @@ class Miter(PostFeature):
 
     def compute(self, obj, previous):
         data = json.loads(previous.ProcessData)
+        if data.get('path_type', 'Line') != 'Line':
+            raise ValueError('Miter currently requires a straight BasePath')
         normal = App.Vector(obj.PlaneNormal)
         if normal.Length <= TOLERANCE:
             raise ValueError("PlaneNormal must be nonzero")

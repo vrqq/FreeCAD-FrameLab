@@ -146,7 +146,7 @@ class BatchBodyTests(unittest.TestCase):
             scope = source.getParentGeoFeatureGroup()
             if scope:
                 expected = scope.getGlobalPlacement().multVec(expected)
-            actual = body.getGlobalPlacement().multVec(body.Shape.CenterOfMass)
+            actual = body.getGlobalPlacement().multVec(body.Tip.Shape.CenterOfMass)
             self.assertLess((actual - expected).Length, 1e-6)
 
     def test_create_and_edit_share_init_controls_and_preserve_label(self):

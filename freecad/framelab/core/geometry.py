@@ -1,4 +1,4 @@
-"""Line frames and exact BRep operations, in Body coordinates (mm)."""
+"""Path frames, section sweeps and BRep operations, in Body coordinates (mm)."""
 
 import FreeCAD as App
 import Part
@@ -55,39 +55,73 @@ def section_face(shape):
     return face
 
 
-def line_frame(body, reference):
-    link = body.BasePath
-    if not link or link[0] is None:
-        raise ValueError("BasePath is missing")
-    source, names = link
+def base_path_edge(source, names):
+    """Resolve one open, nonzero edge; preserve curves instead of using chords."""
     if not hasattr(source, "Shape"):
         raise ValueError("BasePath target has no Shape")
     if len(names) > 1:
-        raise ValueError("Select exactly one straight edge")
+        raise ValueError("Select exactly one BasePath edge")
     shape = source.Shape
     edge = shape.getElement(names[0]) if names and names[0] else shape
     if edge.ShapeType != "Edge":
         if len(edge.Edges) != 1:
-            raise ValueError("BasePath must contain exactly one straight edge")
+            raise ValueError("BasePath must contain exactly one edge")
         edge = edge.Edges[0]
-    if not isinstance(edge.Curve, Part.Line) or edge.Length <= TOLERANCE:
-        raise ValueError("This version supports nonzero Line paths only")
+    if edge.Length <= TOLERANCE or edge.isClosed():
+        raise ValueError("BasePath must be a nonzero open edge (Line, Arc or BSpline)")
+    edge = edge.copy()
+    # Use the geometric parameter direction consistently, including edges
+    # selected from faces whose topological orientation happens to be reversed.
+    edge.Orientation = 'Forward'
+    return edge
+
+
+def path_edge(body):
+    """BasePath geometry expressed in the Body's parent coordinates."""
+    link = body.BasePath
+    if not link or link[0] is None:
+        raise ValueError("BasePath is missing")
+    source, names = link
+    edge = base_path_edge(source, names)
     # Shape contains the source's own Placement, but not ancestor Parts.
     parent = body.getParentGeoFeatureGroup()
     scope = parent.getGlobalPlacement() if parent else App.Placement()
     transform = scope.inverse().multiply(source.getGlobalPlacement()).multiply(
         source.Placement.inverse())
-    start = transform.multVec(edge.Vertexes[0].Point)
-    end = transform.multVec(edge.Vertexes[-1].Point)
-    z = end - start
-    length = z.Length
+    edge.Placement = transform.multiply(edge.Placement)
+    return edge
+
+
+def path_frame(body, reference):
+    edge = path_edge(body)
+    start = edge.valueAt(edge.FirstParameter)
+    z = edge.tangentAt(edge.FirstParameter)
     z.normalize()
     x = reference - z * reference.dot(z)
     if x.Length <= TOLERANCE:
         raise ValueError("ReferenceDirection must not be zero or parallel to BasePath")
     x.normalize()
     rotation = App.Rotation(x, z.cross(x), z, "ZXY")
-    return App.Placement(start, rotation), length
+    return App.Placement(start, rotation), edge.Length
+
+
+def line_frame(body, reference):
+    """Straight-only frame for callers whose algorithms require a prism."""
+    if not isinstance(path_edge(body).Curve, Part.Line):
+        raise ValueError("This operation requires a straight BasePath")
+    return path_frame(body, reference)
+
+
+def sweep_section(face, edge):
+    """Sweep outer and inner wires with OCCT's corrected Frenet transport."""
+    spine = Part.Wire([edge])
+    outer = face.OuterWire
+    shape = spine.makePipeShell([outer], True, False)
+    holes = [spine.makePipeShell([wire], True, False)
+             for wire in face.Wires if not wire.isSame(outer)]
+    if holes:
+        shape = shape.cut(tuple(holes))
+    return solid(shape)
 
 
 def clip_plane(shape, origin, inward):
