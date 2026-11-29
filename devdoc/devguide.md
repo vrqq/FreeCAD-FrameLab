@@ -66,6 +66,18 @@ GUI和无GUI共用同一套函数入口，FCMacro、Python脚本也可以载入�
 
 树中子对象表示实际Group成员（`props`表示属性而非Group成员）。附着使用原生`AttachmentSupport / MapMode / AttachmentOffset`属性，`AttachmentSupport`的类型为`App::PropertyLinkSubList`。
 
+**Edge / Vertex 引用（FreeCAD 1.1.4）**
+
+- 对象引用用 `App::PropertyLink` / `PropertyLinkList`；子元素输入用 `App::PropertyLinkSub` / `PropertyLinkSubList`，跨容器依赖用对应的 `Global` 类型。`App::Link` 也能实例化选中的顶点、边或面，其 `LinkedObject` 实际为 `App::PropertyXLink`，与 LinkSub 共用原生映射更新，不提供另一套更强的拓扑身份算法。`Std_LinkMakeRelative` 选择子元素并设置 `LinkTransform=True`，解决相对放置，不保证缺失拓扑的身份恢复。
+- `EdgeN` / `VertexN` 是当前公开 Shape 的编号，不能作为持久身份。草图新增线、切换 construction、删除线，均可能重排公开 Wire 和顶点。
+- 保存草图选中子元素时，经 `core.subelements.tracked_link` 将公开映射 `;g<ID>[v<pos>];SKT.EdgeN/VertexN` 转为 Sketcher 原生内部几何引用 `;g<ID>[v<pos>].edgeN/vertexN`；由 LinkSub 保存映射、跟踪内部编号和恢复。`ID` 是原生 geometry ID，不是 Geometry 列表下标。不得按坐标猜测或退回原来的公开编号。圆/椭圆的 seam 顶点在编辑模式没有等价的内部点，保留其原生公开映射。
+- 公开顶点可能由本地线与 defining external geometry 共用。捕获顶点时沿有效的 `Coincident` 约束图查找外部端点，优先绑定该原生 `;e<ID>v<pos>` 身份，而不是临时本地线的 `;g<ID>v<pos>`。删除本地线后仍跟踪存活的外部端点；不搜索坐标相近的无关点。仅由本地线拥有且无存活外部锚点的顶点，删除后仍保持 missing。
+- `core.subelements.subelement_shape` 解析引用。construction 几何暂时不可用，保留引用并设置 `ErrorMsg`、清空输出；恢复 normal 后自动重算恢复。被引用几何删除后保持错误，不把邻边当作原对象。删除其他几何时跟踪原几何的新内部编号。
+  - 原生属性 getter 返回的 `ExternalEdgeN` 必须先解析为 `;e<ID>.ExternalEdgeN` 再交给 `getSubObject`，不能直接按公开 Shape 编号读取。外部 `e` 身份与本地 `g` 身份均参与显示/缓存解析；顶点缓存比较实际点坐标，避免内部 `getSubObject` 每次生成新 BRep 导致反复重算。该坐标比较只用于缓存，不用于选择或修复引用。
+- 工厂入口和原生 Property editor 编辑必须采用同一捕获规则。Line 的 `StartPoint/EndPoint`、Face 的 `Edges`、SpatialEdge 的 `Input` 和路径适配器的 `BasePath` 在 `onChanged` 调用 `capture_link_property`；跳过文件恢复，仅在映射身份改变时重写，并防止递归。不能只在 `create_*` 中转换，否则 GUI 重新选择会退回公开拓扑跟踪。
+- 属性中小写 `vertexN` 是内部索引，大写 `VertexN` 是公开 Shape 索引，两者的数字没有对应关系。例如当前 `Line030.EndPoint` 的内部 `vertex8` 对应公开 `AluminumXY.Vertex16`。身份由原生映射保存，不得仅按属性显示数字重新构造引用。
+- FreeCAD 1.1.4 的 `PropertyLinkSubList` 只合并相邻同对象项，按返回顺序展开即可保留交替选择及重复项。不要另存对象列表与 `VertexN` 字符串作为引用。
+
 `Body.Group`顺序就是加工顺序和显示顺序。`Init`不能移动或删除；其他步骤可以调整顺序或删除，所有操作均使用Document transaction。
 - PostFeature只能在同一`Body.Group`内移动，移动后按顺序重设`obj.BaseFeature`。
   - `obj.BaseFeature` 为`PartDesign::FeaturePython` 自带的加工顺序管理变量，首个应当设置`BaseFeature=None`，且该变量不能指向所属Body
@@ -96,6 +108,7 @@ GUI和无GUI共用同一套函数入口，FCMacro、Python脚本也可以载入�
 - using `Part::AttachExtensionPython` to enable 'Attachment', then attach placement to 'BasePath' by MapMode='NormalToEdge'
   - 后续PostFeature 应使用局部位置
 - prop `BasePath`: 该property通过Attachment计算得出 
+  - 此处只输出 source 对象；实际 Edge 引用保存在 sibling `BasePathReference.BasePath`（`App::PropertyLinkSubGlobal`），不从该对象的固定 Edge 编号重建引用。
   - `obj.setEditorMode("BasePath", 1)` 1 -- read-only
   - `obj.addProperty("App::PropertyLinkGlobal", 1+2+8)` 1Prop_ReadOnly + 2Prop_Transient + 8Prop_Output
 
@@ -261,9 +274,9 @@ ALUAutoMountCtrl根据型材位置和连板参数计算螺丝孔位及连接方�
     - 对应 Edge prop.Mode
     - 点击Buttons中的任意按钮 提交改动或新增Edge，随后上述内容清空，但Panel不关闭
 
-在当前Active container中有SketchA和SketchB 两个草图互相垂直，支持选择如下的组合 每一条都对应新增单个FeaturePython
-* (OffsetEdge 平移创建边) SketchA.Edge + SketchB.Vertex1 + SketchB.Vertex2 + ... + Sketch.VertexN : 绘制多个Edge, Link to SketchA.Edge (可以为直线、B-Spline), 沿着SketchA的法相量方向 平移至 SketchB.Vertex1 2 ... N 各个平面. (不旋转)
-* (OffsetEdge 平移创建边) SketchB.Vertex1 + SketchA.Edge1 + SketchA.Edge2 + ... + Sketch.EdgeN 绘制一组Edge, Link to SketchA.Edge1 ... N (可以为直线、B-Spline) 沿着SketchA的法相量方向, 平移至 SketchB.Vertex1 平面. (不旋转)
+在当前Active container中有Sketch，支持选择如下的组合 每一条都对应新增单个FeaturePython
+* (OffsetEdge 平移创建边) SketchA.Edge + Vertex1 + Vertex2 + ... + VertexN : 绘制多个Edge, Link to SketchA.Edge (可以为直线、B-Spline), 沿着SketchA的法相量方向 平移至 SketchB.Vertex1 2 ... N 各个平面. (不旋转 Input=边+点点点)
+* (OffsetEdge 平移创建边) SketchB.Vertex1 + SketchA.Edge1 + SketchA.Edge2 + ... + Sketch.EdgeN 绘制一组Edge, Link to SketchA.Edge1 ... N (可以为直线、B-Spline) 沿着SketchA的法相量方向, 平移至 SketchB.Vertex1 平面. (不旋转 Input=点+边边边)
 * (NewProjectedLine 按投影创建Line) Vertex1 + Vertex2 + Vertex3 + Vertex4 : 在空间中找到一个点，其在两个平面产生的投影为(Vertex1, Vertex2), 另一个点的投影为(Vertex3, Vertex4), 将两个点连接为一条直线 Line. (要求Vertex均在Sketch中)
 * (TrimEdgeB 裁切创建Edge) Edge + Vertex1 + Vertex2 : Vertex1和Vertex2两点在Edge上，新增Edge 仅保留所选Edge其中间的部分（通常用于裁切B-spline）
 * 以下2个 要求Edge和Vertex 均在当前container.group范围内 可以在3D空间中也可以在sketch中)
@@ -271,14 +284,16 @@ ALUAutoMountCtrl根据型材位置和连板参数计算螺丝孔位及连接方�
   * (EdgeTranslateE 创建Edge终点对齐) Edge1 + Vertex1 + ... + VertexN : Shadow Edge1 将其终点移动到 Vertex1 ... N 各个点 与之重合
   * (NewLine 两点创建Line) Vertex1 + Vertex2 : 直接将 Vertex1 + Vertex2 连接成一条Line
 
-
 `FeaturePython` Edge
-- prop.Input `App::PropertyLinkList`: 参考 Vertex / Edge
+- prop.Input `App::PropertyLinkSubListGlobal`: 按选择顺序保存 Vertex / Edge 原生子元素引用，包含重复选择；草图使用上述内部几何映射。
+- prop.InputCount `App::PropertyInteger`: 隐藏的预期输入数量。原生 LinkSubList 删除源对象时移除相应项，数量不符须报错，不能悄悄减少批量输出。
 - prop.Mode `enum`: 以哪种方式跟踪边 (OffsetEdge, NewLine, ...)
 
 双击Edge打开Panel 进入编辑模式 并将其Input填入 Selected Input List
 If Active container is `PartDesign::Body`: Using `PartDesign::FeaturePython Edge` 并且 `BaseFeature` 为空 (不存在先后加工顺序)
 If Active container is `Part`: Using `Part::FeaturePython Edge`
+
+注意: 两种OffsetEdge，均为沿着法相量平移，没有侧移，也没有旋转。
 
 ### Toolbox: 从两个vertex创建Edge
 工具栏上的按钮，从选择的两个vertex创建直线Edge
@@ -353,6 +368,44 @@ Part::FeaturePython XXCtrl
 
 
 ## Spike-Dev-Record
+
+**其余子元素输入审查与全量测试（2026-11-29）**
+
+审查 SpatialEdge、Face、Body 路径的工厂、Property editor / Python 直接赋值及重算读取路径，均使用共享捕获与解析。修复两处外部几何遗漏：ExternalEdgeN 读取先恢复原生 mapped name；显示/缓存支持 `e` 身份，顶点缓存不依赖临时 BRep hash。新增 SpatialEdge NewLine / EdgeTranslateB 在删除临时本地边后继续跟踪外部共享顶点，以及 Face / Body 路径外部边在增删本地边后的几何与空闲缓存检查。装配生成的 Ports 由现有语义名称及 repair_ports 刷新，不改为固定 Vertex 编号输入。
+
+运行标准 `test/run_freecad.py`：292 个测试方法，285 个通过，7 个方法未通过；unittest 报告 7 failure entries（包括同一测试的 3 个 clearance subtests）和 2 errors，无 skip。20 个子元素跟踪回归全部通过。剩余项均在斜接：正 Clearance 仍接触、端面角平分面及对称体积断言、角度错误文本不匹配、两个曲线路径连接被判定 disconnected，以及先前已记录的 10 mm 位移未报错断言。未修改斜接算法或放宽这些断言。
+
+用户文档对象列表、SinkSurface geometry IDs、Line029 / Line030 端点及长度在全量运行前后相同；没有遗留测试文档，两条 Line 均保持有效、880 mm、无错误。结果与 traceback：`freecad/framelab/dev/temp/full_tests.json` / `full_tests.log`；保留检查：`full_tests_user_model.json`。
+
+**SinkSurface 删除 Edge2 / Edge3 后保留 Line 顶点引用（2026-11-29）**
+
+本次仅验证用户指定的当前文档案例，不运行其他测试。Line029 的 SinkSurface 端点原为 `;g29v1`，通过 Coincident 约束关联外部端点 `;e28v2`；Line030 原为 `;g30v2`，关联 `;e26v1`。原捕获选择临时本地边的身份，删除边会失效，即使共享的外部顶点仍存在。新增沿有效 Coincident 约束图优先捕获 defining external endpoint 的规则。
+
+先在不移动端点的前提下将这两个引用捕获为外部身份，再实际删除当前 Sketch019.Edge2（g29）和 Edge3（g30）。两条 Line 均自动更新为有效、Up-to-date、ErrorMsg 为空，长度均为 880 mm，端点坐标不变；内部索引分别从 vertex7 / vertex10 自动更新为 vertex3 / vertex6，外部身份不变。删除操作保留在当前文档中，可 Undo。记录：`freecad/framelab/dev/temp/sinksurface_delete_case_result.json`。
+
+**Property editor 重新选点与 App::Link 对比（2026-11-29）**
+
+检查 Line029/Line030 发现 GUI 编辑后的公开 `VertexN` 与工厂捕获的内部 `vertexN` 混用。补齐原生属性变更入口的捕获，复用 geometry ID / PointPos；保留原生重命名通知的 shadow map，不反复重设。新增直接属性编辑、Undo/Redo/保存恢复、路径和 SpatialEdge 重新选择回归，Face 同时验证原生 Edges 属性编辑；80 项定向检查通过。当前两条线已规范化其现有引用，端点坐标及长度均不变（880 mm、1184.762744 mm）。
+
+核对官方 Std_LinkMake/Std_LinkMakeRelative 文档与 FreeCAD 1.1.4 的 Link.h、Link.cpp、CommandLink.cpp、PropertyLinks.cpp。App::Link 的 PropertyXLink 和 PropertyLinkSub 均调用 updateLinkReference；在独立矩形草图的同一 construction/恢复操作中，两者均发生公开边引用错绑，使用显式公开 mapped names 也复现。Relative 仅额外启用 LinkTransform。因此当前 Mod 保留直接 LinkSub 输入，补齐捕获入口，不用额外 Link 包装对象替代输入属性。研究记录见 spike_SubelementTracking。
+
+**Line 创建：带 history 的草图顶点（2026-11-29）**
+
+修复选择 `AluminumXY.Vertex14` 与 `SinkSurface.Vertex3` 时错误提示 geometry deleted。前者的有效公开映射为 `;g1v1;SKT;:H,V;:H,V.Vertex14`，原解析错误地要求 `;SKT` 后立即出现点号，将带 history 后缀的公开映射当作内部引用。改为遵循 SketchObject::hasSketchMarker 的 `;SKT` 检测，并允许捕获映射中的原生 history；公开编号显示及缓存支持这些别名。新增真实 ElementMap history 别名和 defining external vertex 回归；77 项定向测试通过。当前文档成功创建 `Line029`，长度 880 mm，两个端点保持原生几何引用。
+
+**草图子元素稳定引用（2026-11-29）**
+
+在线查阅 FreeCAD 1.1.4 源码，并在当前 1.1.4（4fd3bf320，OCCT 7.8.1）运行独立文档验证。普通 LinkSub 能跟踪多数公开编号变化，但闭合矩形增加一条前导线后，将第一条边切换 construction，可触发公开拓扑缺失时的几何缓存回退，使引用错误地改到邻边；恢复 normal 后仍错误。改用 SketchObject 原生内部 geometry ID / PointPos 映射，避免公开 Wire 排序及该缺失回退。SpatialEdge 的 Input 改为单个 LinkSubListGlobal，移除 InputElements 和隐藏 References；Line、Face、Body 路径统一捕获/解析草图引用。保留 Body.BasePath 等真正的对象引用。
+
+研究依据、最小重现和验证入口见 `freecad/framelab/dev/spike_SubelementTracking/README.md`。旧 FCStd 无迁移逻辑，需重新创建。
+
+当前定向验证共运行 90 项，89 项通过，包含新增的 13 项子元素跟踪回归；另 1 项既有 `test_joint_setting_and_member_motion_invalidate` 期望移动 10 mm 后斜接报错，但当前斜接仍允许该位置。将路径引用恢复为修改前的公开编号方式后，该断言同样失败，未修改无关斜接实现或放宽该断言。脚本修改已有 B-spline pole 时必须保留原 geometry ID（先取 `sketch.Geometry[index]` 再编辑）；全新几何替换原项会产生新 ID，旧引用保持 missing。
+
+**SpatialEdgeMaker Task 顶点拾取修复（2026-11-29）**
+
+修复 Task 打开时，点击草图 B-spline 端点却加入 Edge 的问题。原先 getObjectInfo 只取最近的单个命中，未应用 FreeCAD 原生顶点优先规则；改用 getObjectsInfo，按原生 SoFCUnifiedSelection 的规则，在最前方显示对象的同位置命中中优先 Vertex，再选 Edge，避免选到后方对象。重复点击追加、预览和拖动排序保持有效。
+
+FreeCAD 1.1.4 中 32 项 SpatialEdgeMaker 及 16 项相关回归共 48 项通过。新增实际视口点击检查，对比普通视图与 Task 中的 Part Line、Sketch Line、Sketch B-spline 端点及边中部，覆盖重复顶点和全局 Vertex-only 选择过滤器；验证后恢复用户原有过滤器和 Task 输入。树双击测试使用唯一标签定位，避免其他已打开文档中的同名 Edge 干扰。
 
 **SpatialEdgeMaker 单对象多边与紧凑 GUI（2026-11-29）**
 

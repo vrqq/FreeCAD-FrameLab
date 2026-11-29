@@ -10,5 +10,7 @@ __pycache__/
 !/devdoc/.gitignore
 !/devdoc/devguide.md
 
+/NEWSKILL
+
 /vendor
 chinese_translate_rule.md

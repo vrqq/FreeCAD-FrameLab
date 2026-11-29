@@ -4,6 +4,7 @@ import FreeCAD as App
 import Part
 
 from .context import shape_to_scope
+from .subelements import subelement_shape
 
 TOLERANCE = 1e-7
 
@@ -70,7 +71,7 @@ def base_path_edge(source, names):
     if len(names) > 1:
         raise ValueError("Select exactly one BasePath edge")
     shape = source.Shape
-    edge = shape.getElement(names[0]) if names and names[0] else shape
+    edge = subelement_shape(source, names[0]) if names and names[0] else shape
     if edge.ShapeType != "Edge":
         if len(edge.Edges) != 1:
             raise ValueError("BasePath must contain exactly one edge")

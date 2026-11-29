@@ -7,6 +7,7 @@ import Part
 
 from .geometry import solid, solids, vector
 from .context import parent_of, scope_of
+from .subelements import subelement_shape
 
 
 def placement_key(placement):
@@ -42,7 +43,7 @@ def path_geometry_key(source, names):
     """
     shape = source.Shape
     if len(names) <= 1:
-        edge = shape.getElement(names[0]) if names and names[0] else shape
+        edge = subelement_shape(source, names[0]) if names and names[0] else shape
         if edge.ShapeType != "Edge" and len(edge.Edges) == 1:
             edge = edge.Edges[0]
         if edge.ShapeType == "Edge" and isinstance(edge.Curve, Part.Line):

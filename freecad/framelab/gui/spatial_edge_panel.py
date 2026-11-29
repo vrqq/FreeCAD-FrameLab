@@ -146,7 +146,7 @@ class InputPickFilter(QtCore.QObject):
                 event.modifiers() & (QtCore.Qt.AltModifier | QtCore.Qt.ShiftModifier)):
             return False
         view = Gui.activeDocument().activeView()
-        hit = view.getObjectInfo((position.x(), watched.height()-position.y()-1))
+        hit = picked_input(view, (position.x(), watched.height()-position.y()-1))
         if not panel._hit_inputs(hit):
             return False
         # Let navigation receive the release, but ignore its replacement of
@@ -162,6 +162,32 @@ class InputPickFilter(QtCore.QObject):
 
         QtCore.QTimer.singleShot(0, append)
         return False
+
+
+def picked_input(view, position):
+    """Match native vertex/edge priority within the frontmost view provider."""
+    from pivy import coin
+    hits = view.getObjectsInfo(position) or []
+    if not hits:
+        return None
+    first = best = hits[0]
+
+    def owner(hit):
+        return hit.get('Document'), hit.get('ParentObject', hit.get('Object'))
+
+    def priority(hit):
+        name = hit.get('Component', '')
+        return 3 if name.startswith('Vertex') else 2 if name.startswith('Edge') else 1
+
+    point = coin.SbVec3f(first['x'], first['y'], first['z'])
+    for hit in hits[1:]:
+        if owner(hit) != owner(first):
+            break
+        candidate = coin.SbVec3f(hit['x'], hit['y'], hit['z'])
+        # SoFCUnifiedSelection uses the same priority and squared tolerance.
+        if priority(hit) > priority(best) and point.equals(candidate, 0.2):
+            best = hit
+    return best
 
 
 def active_container():
@@ -289,7 +315,9 @@ class SpatialEdgePanel(Panel):
             self.container_label.setText(parent.Label+' ('+parent.Name+')' if parent else 'Activate a Body or Part')
             self.edge_label.setText(self.edge.Label+' ('+self.edge.Name+')' if self.edge else 'New edge')
             row = self.inputs.currentRow()
-            labels = [str(i+1)+'. '+obj.Label+('.'+name if name else '') for i, (obj, name) in enumerate(self.links)]
+            from ..core.subelements import display_name
+            labels = [str(i+1)+'. '+obj.Label+('.'+display_name(obj, name) if name else '')
+                      for i, (obj, name) in enumerate(self.links)]
             if not self.inputs.dragging and labels != [self.inputs.item(i).text() for i in range(self.inputs.count())]:
                 self.inputs.clear()
                 for label, (obj, name) in zip(labels, self.links):

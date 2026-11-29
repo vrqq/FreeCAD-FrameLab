@@ -144,7 +144,7 @@ def validate_base_paths(base_paths):
         names = list(names) or [""]
         if paths and source.Document != paths[0][0].Document:
             raise ValueError("BasePaths must belong to the same document")
-        if len(names) != 1 or (names[0] and not (names[0].startswith("Edge") and names[0][4:].isdigit())):
+        if len(names) != 1:
             raise ValueError("Select individual Line, Arc or BSpline edges")
         try:
             base_path_edge(source, names)

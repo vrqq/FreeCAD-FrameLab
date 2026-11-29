@@ -6,6 +6,7 @@ import Part
 from .context import is_part
 from .feature import placement_key
 from .transaction import transaction
+from .subelements import capture_link_property, subelement_key, subelement_shape, tracked_link
 
 MODES = ('OffsetEdge', 'NewProjectedLine', 'TrimEdgeB', 'EdgeTranslateB', 'EdgeTranslateE', 'NewLine')
 COPY_MODES = ('OffsetEdge', 'EdgeTranslateB', 'EdgeTranslateE')
@@ -36,7 +37,10 @@ def normalize_inputs(inputs):
                 raise ValueError('Select geometry directly, not through an App::Link')
             owner = obj.getSubObject(name, 1)
             if owner is not None and owner != obj:
-                obj, name = owner, name.rsplit('.', 1)[-1]
+                _, mapped, indexed = obj.resolveSubElement(name)
+                obj = owner
+                _, names = tracked_link(owner, [mapped or indexed])
+                name = names[0]
         else:
             shape = getattr(obj, 'Shape', None)
             if shape is None or shape.isNull():
@@ -48,7 +52,7 @@ def normalize_inputs(inputs):
                     name = 'Vertex1'
                 else:
                     raise ValueError('Select individual Edge or Vertex subelements')
-        shape = obj.getSubObject(name) if name else obj.Shape
+        shape = subelement_shape(obj, name)
         if shape is None or shape.isNull() or shape.ShapeType not in ('Edge', 'Vertex'):
             raise ValueError('Select Edge or Vertex subelements, not faces')
         result.append((obj, name))
@@ -56,18 +60,16 @@ def normalize_inputs(inputs):
 
 
 def input_links(obj):
-    if len(obj.Input) != len(obj.InputElements):
+    # LinkSubList groups only adjacent entries from the same source. Flattening
+    # preserves interleaved selections and repeated subelements on FreeCAD 1.1.4.
+    links = [(source, name) for source, names in obj.Input for name in names]
+    if len(links) != obj.InputCount:
         raise ValueError('An input was deleted; select the Edge and Vertex inputs again')
-    # LinkSubList groups entries by object. Input preserves the original
-    # interleaving, while each object's subnames retain their relative order.
-    grouped = {}
-    for source, elements in obj.References:
-        grouped.setdefault(source, []).extend(elements)
-    names = {source: iter(elements) for source, elements in grouped.items()}
-    try:
-        return [(source, next(names[source])) for source in obj.Input]
-    except (KeyError, StopIteration):
-        raise ValueError('Input references are inconsistent; edit them with SpatialEdgeMaker') from None
+    # Return mapped names for sketch inputs so task-panel copies also survive
+    # sketch edits before the operation is committed again.
+    return [(source, source.resolveSubElement(name)[1] or name)
+            if name and source.isDerivedFrom('Sketcher::SketchObject') else (source, name)
+            for source, name in links]
 
 
 def _member(obj, parent):
@@ -101,7 +103,7 @@ def _check_context(links, parent, target=None):
 
 def _world(link):
     obj, name = link
-    shape = obj.getSubObject(name) if name else obj.Shape
+    shape = subelement_shape(obj, name)
     ancestor = obj.getGlobalPlacement().multiply(obj.Placement.inverse())
     shape = shape.transformed(ancestor.toMatrix(), True)
     return shape.Edges[0] if shape.ShapeType == 'Edge' else shape.Vertexes[0]
@@ -255,13 +257,11 @@ def sync_modes(obj):
 class SpatialEdge:
     def __init__(self, obj):
         self.Object = obj
-        obj.addProperty('App::PropertyLinkList', 'Input', 'SpatialEdgeMaker',
-                        'Source objects in selection order; InputElements identifies their subelements')
-        obj.addProperty('App::PropertyStringList', 'InputElements', 'SpatialEdgeMaker')
-        obj.setEditorMode('InputElements', 1)
-        obj.addProperty('App::PropertyLinkSubList', 'References', 'SpatialEdgeMaker',
-                        'Native subelement references for topological-name tracking')
-        obj.setEditorMode('References', 2)
+        obj.addProperty('App::PropertyLinkSubListGlobal', 'Input', 'SpatialEdgeMaker',
+                        'Ordered Edge/Vertex references tracked by native topological naming')
+        obj.addProperty('App::PropertyInteger', 'InputCount', 'SpatialEdgeMaker',
+                        'Expected number of inputs; detects deleted source objects')
+        obj.setEditorMode('InputCount', 2)
         obj.setEditorMode('Input', 1)
         obj.addProperty('App::PropertyEnumeration', 'Mode', 'SpatialEdgeMaker')
         obj.Mode = list(MODES)
@@ -277,8 +277,8 @@ class SpatialEdge:
         links = normalize_inputs(input_links(obj))
         sources = []
         for source, name in links:
-            shape = source.getSubObject(name) if name else source.Shape
-            sources.append((source.Name, name, shape.hashCode(),
+            shape = subelement_shape(source, name)
+            sources.append((source.Name, name, subelement_key(source, name, shape),
                             placement_key(source.getGlobalPlacement()), getattr(source, 'ErrorMsg', '')))
         return str(obj.Mode), tuple(sources), placement_key(obj.getGlobalPlacement())
 
@@ -295,9 +295,6 @@ class SpatialEdge:
             sync_modes(obj)
             shape = spatial_edge_shape(input_links(obj), str(obj.Mode),
                                        parent=obj.getParentGeoFeatureGroup(), target=obj)
-            names = [name for _, name in input_links(obj)]
-            if obj.InputElements != names:
-                obj.InputElements = names
             obj.Shape = _local_shape(obj, shape)
             obj.ErrorMsg = ''
         except Exception as error:
@@ -313,7 +310,9 @@ class SpatialEdge:
         self._shape_key = obj.Shape.hashCode()
 
     def onChanged(self, obj, prop):
-        if prop == 'BaseFeature' and obj.BaseFeature is not None:
+        if prop == 'Input':
+            capture_link_property(obj, prop, single=True)
+        elif prop == 'BaseFeature' and obj.BaseFeature is not None:
             obj.BaseFeature = None
 
     def onDocumentRestored(self, obj):
@@ -346,9 +345,8 @@ class SpatialEdge:
 
 def _assign(obj, links, mode):
     sync_modes(obj)
-    obj.Input = [source for source, _ in links]
-    obj.InputElements = [name for _, name in links]
-    obj.References = [(source, [name]) for source, name in links]
+    obj.Input = [tracked_link(source, [name], single=True) for source, name in links]
+    obj.InputCount = len(links)
     obj.Mode = mode
 
 

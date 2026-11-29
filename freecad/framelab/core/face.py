@@ -7,6 +7,7 @@ from .context import is_part
 from .feature import placement_key
 from .geometry import TOLERANCE
 from .transaction import transaction
+from .subelements import capture_link_property, subelement_key, subelement_shape, tracked_link
 
 
 def _source_edges(links):
@@ -18,14 +19,14 @@ def _source_edges(links):
             raise ValueError("A source edge is missing")
         ancestor = obj.getGlobalPlacement().multiply(obj.Placement.inverse())
         for name in names or [""]:
-            shape = obj.getSubObject(name) if name else getattr(obj, "Shape", None)
+            shape = subelement_shape(obj, name)
             if shape is None or shape.isNull():
                 raise ValueError("A source edge is missing")
             if name and shape.ShapeType != "Edge":
                 raise ValueError("Select edges, not vertices or faces")
             if not name and (not shape.Edges or shape.Faces):
                 raise ValueError("Select Edge subelements or Line/Wire objects")
-            keys.append((shape.hashCode(), placement_key(ancestor)))
+            keys.append((subelement_key(obj, name, shape), placement_key(ancestor)))
             for edge in shape.Edges:
                 edge = edge.copy()
                 edge.Placement = ancestor.multiply(edge.Placement)
@@ -124,6 +125,10 @@ class ClosedEdgeFace:
     def onDocumentRestored(self, obj):
         self._snapshot = None
 
+    def onChanged(self, obj, prop):
+        if prop == 'Edges':
+            capture_link_property(obj, prop)
+
     def dumps(self):
         return None
 
@@ -148,7 +153,7 @@ def create_face(links, *, parent=None):
     with transaction(doc, "Create Face from selected closed edges"):
         face = doc.addObject("Part::FeaturePython", "Face")
         ClosedEdgeFace(face)
-        face.Edges = links
+        face.Edges = [tracked_link(*link) for link in links]
         if parent:
             parent.addObject(face)
         if App.GuiUp:

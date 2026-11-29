@@ -10,6 +10,7 @@ import Part
 from .feature import path_geometry_key, placement_key
 from .geometry import base_path_edge
 from .context import parent_of, scope_of, shape_to_scope
+from .subelements import capture_link_property, tracked_link
 
 
 class PathReference:
@@ -61,6 +62,10 @@ class PathReference:
         obj.setEditorMode('BasePath', 2)
         self.loads(None)
 
+    def onChanged(self, obj, prop):
+        if prop == 'BasePath':
+            capture_link_property(obj, prop, single=True)
+
 
 def support_path(body):
     """Resolve the native attachment, unwrapping our coordinate adapter."""
@@ -78,7 +83,7 @@ def attach_body(body, link):
     reference = body.Document.addObject('Part::FeaturePython', 'BasePathReference')
     PathReference(reference)
     reference.Label = body.Label + ' BasePath'
-    reference.BasePath = link
+    reference.BasePath = tracked_link(*link, single=True)
     parent = parent_of(body)
     if parent:
         parent.addObject(reference)
@@ -112,7 +117,7 @@ def attachment_frame(body):
         if parent:
             parent.addObject(reference)
     if body.AttachmentSupport[0][0] != reference:
-        reference.BasePath = support_path(body)
+        reference.BasePath = tracked_link(*support_path(body), single=True)
         body.AttachmentSupport = [(reference, ['Edge1'])]
     reference.Proxy.execute(reference)
     if reference.ErrorMsg:

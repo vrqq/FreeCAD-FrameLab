@@ -14,6 +14,7 @@ except ImportError:
     from PySide2 import QtTest, QtGui
 
 from freecad.framelab.core import spatial_edge as spatial
+from freecad.framelab.core.subelements import tracked_link
 from freecad.framelab.core.transaction import finish_transaction
 from freecad.framelab.dev.spike_SpatialEdgeMaker import create_fixture
 from freecad.framelab.gui import spatial_edge_panel as ui
@@ -45,6 +46,13 @@ class SpatialEdgeTests(unittest.TestCase):
     def pairs(self):
         return [(self.a, 'Vertex1'), (self.b, 'Vertex1'),
                 (self.a, 'Vertex2'), (self.b, 'Vertex2')]
+
+    def tracked(self, links):
+        result = []
+        for source, name in links:
+            _, names = tracked_link(source, [name], single=True)
+            result.append((source, names[0]))
+        return result
 
     def create(self, mode='NewProjectedLine', inputs=None):
         return spatial.create_spatial_edge(self.pairs() if inputs is None else inputs, mode, parent=self.parent)
@@ -97,9 +105,9 @@ class SpatialEdgeTests(unittest.TestCase):
         edge = self.create()
         self.check(edge, (10, 20, 50), (30, 40, 70))
         self.assertEqual(edge.TypeId, 'Part::FeaturePython')
-        self.assertEqual(edge.getTypeIdOfProperty('Input'), 'App::PropertyLinkList')
-        self.assertEqual(edge.Input, [self.a, self.b, self.a, self.b])
-        self.assertEqual(edge.InputElements, ['Vertex1', 'Vertex1', 'Vertex2', 'Vertex2'])
+        self.assertEqual(edge.getTypeIdOfProperty('Input'), 'App::PropertyLinkSubListGlobal')
+        self.assertEqual(spatial.input_links(edge), self.tracked(self.pairs()))
+        self.assertEqual(edge.InputCount, 4)
 
     def test_new_line_connects_two_sketch_or_spatial_vertices_directly(self):
         direct = self.create('NewLine', [(self.a, 'Vertex1'), (self.b, 'Vertex1')])
@@ -128,7 +136,7 @@ class SpatialEdgeTests(unittest.TestCase):
         results = spatial.apply_spatial_edges(links, 'OffsetEdge', parent=self.parent)
         self.assertEqual(len(results), 1)
         result = results[0]
-        self.assertEqual(spatial.input_links(result), links)
+        self.assertEqual(spatial.input_links(result), self.tracked(links))
         self.assertEqual(len(result.Shape.Edges), 2)
         original = source.Shape.Edges[0]
         for edge, height in zip(result.Shape.Edges, (50, 15)):
@@ -148,7 +156,7 @@ class SpatialEdgeTests(unittest.TestCase):
         count = len(self.doc.Objects)
         result = self.create('OffsetEdge', links)
         self.assertEqual(len(self.doc.Objects), count+1)
-        self.assertEqual(spatial.input_links(result), links)
+        self.assertEqual(spatial.input_links(result), self.tracked(links))
         self.assertEqual(len(result.Shape.Edges), 2)
         self.check(result, (10, 20, 50), (30, 40, 50), index=0)
         self.assertIsInstance(result.Shape.Edges[1].Curve, Part.BSplineCurve)
@@ -422,7 +430,7 @@ class SpatialEdgeTests(unittest.TestCase):
     def test_panel_edit_updates_same_edge_then_returns_to_creation(self):
         edge = self.create()
         panel = self.panel(edge)
-        self.assertEqual(panel.links, self.pairs())
+        self.assertEqual(panel.links, self.tracked(self.pairs()))
         self.assertEqual(panel.edge, edge)
         count = len(self.doc.Objects)
         self.select([(self.a, 'Edge1'), (self.b, 'Vertex1')])
@@ -471,7 +479,7 @@ class SpatialEdgeTests(unittest.TestCase):
         self.assertTrue(panel.buttons['NewProjectedLine'].isEnabled())
         self.assertTrue(panel.apply('NewProjectedLine'), panel.message.text())
         edge = next(obj for obj in self.doc.Objects if isinstance(getattr(obj, 'Proxy', None), spatial.SpatialEdge))
-        self.assertEqual(spatial.input_links(edge), expected)
+        self.assertEqual(spatial.input_links(edge), self.tracked(expected))
         self.check(edge, (10, 20, 50), (10, 20, 70))
         panel.reject()
 
@@ -508,6 +516,58 @@ class SpatialEdgeTests(unittest.TestCase):
         self.assertTrue(panel.buttons['NewLine'].isEnabled())
         self.assertEqual(self.doc.UndoCount, undo)
         panel.reject()
+
+    def test_viewport_edge_vertices_match_normal_selection_with_task_open(self):
+        self.b.Visibility = False
+        line = self.source(Part.makeLine(App.Vector(-30, -20, 0), App.Vector(-10, 10, 0)))
+        spline = self.spline()
+        for obj in (line, spline, self.a):
+            obj.Visibility = True
+            obj.ViewObject.PointSize = 8
+        self.parent.Visibility = True
+        self.doc.recompute()
+        view = Gui.activeDocument().activeView()
+        view.viewTop()
+        view.fitAll()
+        Gui.updateGui()
+        QtTest.QTest.qWait(100)
+        window = Gui.getMainWindow().findChild(QtWidgets.QMdiArea).activeSubWindow()
+        viewport = next(widget for widget in window.findChildren(QtWidgets.QWidget)
+                        if widget.inherits('QOpenGLWidget'))
+        picks = []
+        for obj in (line, spline, self.a):
+            edge = obj.Shape.Edges[0]
+            picks.extend([(obj, 'Vertex1', obj.Shape.Vertexes[0].Point),
+                          (obj, 'Vertex2', obj.Shape.Vertexes[-1].Point),
+                          (obj, 'Edge1', edge.valueAt((edge.FirstParameter+edge.LastParameter)/2))])
+
+        def click(point):
+            x, y = view.getPointOnScreen(point)
+            QtTest.QTest.mouseClick(viewport, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier,
+                                    QtCore.QPoint(x, viewport.height()-y-1))
+            QtTest.QTest.qWait(30)
+
+        for vertices_only in (False, True):
+            if vertices_only:
+                Gui.Selection.addSelectionGate('SELECT Part::Feature SUBELEMENT Vertex SELECT App::Link SUBELEMENT Vertex')
+            try:
+                choices = [pick for pick in picks if not vertices_only or pick[1].startswith('Vertex')]
+                for obj, name, point in choices:
+                    Gui.Selection.clearSelection()
+                    click(point)
+                    self.assertEqual(ui.selected_inputs(), [(obj, name)], 'Normal selection: '+obj.Name+'.'+name)
+                Gui.Selection.clearSelection()
+                panel = self.panel()
+                expected = []
+                for obj, name, point in choices+choices[:1]:
+                    click(point)
+                    expected.append((obj, name))
+                    self.assertEqual(self.tracked(panel.links), self.tracked(expected),
+                                     'Task selection: '+obj.Name+'.'+name)
+                panel.reject()
+            finally:
+                if vertices_only:
+                    Gui.Selection.removeSelectionGate()
 
     def test_preview_switches_modes_updates_sources_and_never_edits_document(self):
         panel = self.panel()
@@ -624,6 +684,7 @@ class SpatialBodyTests(unittest.TestCase):
             stock.Shape = Part.makeBox(2, 3, 4)
             doc.recompute()
             one = spatial.create_spatial_edge([(a, 'Edge1'), (b, 'Vertex1')], 'OffsetEdge', parent=body)
+            one.Label = 'SpatialBodyTest_IndependentEdge'
             two = spatial.create_spatial_edge([(one, 'Edge1'), (a, 'Vertex2')], 'EdgeTranslateE', parent=body)
             self.assertEqual(one.TypeId, 'PartDesign::FeaturePython')
             self.assertIsNone(one.BaseFeature)
@@ -654,7 +715,8 @@ class SpatialBodyTests(unittest.TestCase):
             # item pointers across that rebuild.
             for _ in range(8):
                 QtWidgets.QApplication.processEvents()
-                items = tree.findItems(one.Name, QtCore.Qt.MatchExactly | QtCore.Qt.MatchRecursive, 2)
+                # Other open documents may also contain an object named Edge.
+                items = tree.findItems(one.Label, QtCore.Qt.MatchExactly | QtCore.Qt.MatchRecursive, 0)
                 self.assertTrue(items)
                 item = items[0]
                 index = QtCore.QPersistentModelIndex(tree.indexFromItem(item))

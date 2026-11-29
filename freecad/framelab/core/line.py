@@ -7,6 +7,7 @@ from .feature import placement_key
 from .geometry import TOLERANCE
 from .context import is_part
 from .transaction import transaction
+from .subelements import capture_link_property, subelement_shape, tracked_link
 
 
 def point_world(link):
@@ -15,7 +16,7 @@ def point_world(link):
         raise ValueError("Select one point at each end")
     name = names[0] if names else ""
     if name:
-        point = obj.getSubObject(name)
+        point = subelement_shape(obj, name)
         if point is None or point.ShapeType != "Vertex":
             raise ValueError("Select vertices, not edges or faces")
         # getSubObject applies the object's placement and nested subpaths,
@@ -71,6 +72,10 @@ class PointLine:
     def onDocumentRestored(self, obj):
         self._snapshot = None
 
+    def onChanged(self, obj, prop):
+        if prop in ('StartPoint', 'EndPoint'):
+            capture_link_property(obj, prop, single=True)
+
     def dumps(self):
         return None
 
@@ -95,7 +100,8 @@ def create_line(start, end, *, parent=None):
     with transaction(doc, "Create Line from two points"):
         line = doc.addObject("Part::FeaturePython", "Line")
         PointLine(line)
-        line.StartPoint, line.EndPoint = start, end
+        line.StartPoint = tracked_link(*start, single=True)
+        line.EndPoint = tracked_link(*end, single=True)
         if parent:
             parent.addObject(line)
         if App.GuiUp:

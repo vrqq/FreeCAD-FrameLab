@@ -11,6 +11,7 @@ import Sketcher
 from freecad.framelab.core.api import create_body
 from freecad.framelab.core.profil import rectangle_profil, create_profil
 from freecad.framelab.core.transaction import finish_transaction
+from freecad.framelab.core.subelements import subelement_shape
 
 
 class SketchBodyCreationTests(unittest.TestCase):
@@ -50,7 +51,8 @@ class SketchBodyCreationTests(unittest.TestCase):
         for obj in (self.frame, self.sketch, body, body.Tip):
             obj.OutListRecursive
         self.assertEqual(body.BasePath, self.sketch)
-        self.assertEqual(list(body.BasePathReference.BasePath[1]), ['Edge4'])
+        source, names = body.BasePathReference.BasePath
+        self.assertLess((subelement_shape(source, names[0]).CenterOfMass-edge.CenterOfMass).Length, 1e-7)
 
     def test_reproduce_native_cycle_then_create_at_root_and_follow_attachment(self):
         # Demonstrate the original failure without changing the source Sketch.

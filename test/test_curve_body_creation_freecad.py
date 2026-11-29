@@ -117,7 +117,9 @@ class CurveBodyTests(unittest.TestCase):
             compute.assert_not_called()
         self.assertEqual(old,init.Shape.hashCode())
         length = json.loads(init.ProcessData)['end']
-        curve = spline()
+        # Editing the existing geometry retains Sketcher's persistent ID.
+        # A fresh spline assigned to Geometry is a replacement, not a pole edit.
+        curve = sketch.Geometry[0]
         curve.setPole(2,App.Vector(30,145,0))
         sketch.Geometry = [curve,sketch.Geometry[1]]
         self.doc.recompute()
