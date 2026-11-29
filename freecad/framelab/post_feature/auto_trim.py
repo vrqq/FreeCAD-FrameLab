@@ -1,27 +1,10 @@
-"""Trim against a fixed predecessor in another Body, in the subject's coordinates.
+"""Endpoint-only trimming with exact planar clearance and convex-hull tools.
 
-Clearance is a true normal offset of the target's boundary: positive expands
-the cutting tool (round joins), negative contracts it. Never substitute a box
-when OCCT cannot offset a target. Test solid overlap after offsetting, so mere
-tangency is a no-op. Boolean mode retains every disconnected solid remnant.
-
-Planar mode stops at the first contact of the ENTIRE stock with the target,
-travelling from KeepEnd along the straight path. A centreline-only intersection
-can leave section edges penetrating an oblique target or miss a hollow target.
-At zero clearance the cut is at the leading extremum of the actual overlap.
-For positive clearance, retained half-spaces are nested: their distance to the
-target decreases monotonically. Bisection finds the last safe plane using exact
-BRep distances, without constructing an often self-intersecting global offset
-of a thin, slotted extrusion. This is equivalent to avoiding the target's round
-outward offset, including when slots close at the requested clearance.
-Negative clearance uses the contracted target. Stock is never extended, and
-complete removal reports an error. Every disconnected retained solid is kept.
-
-An Init target is an exact prism. Away from its end caps, offsetting its planar
-section and extruding gives the same round clearance as a 3D offset, including
-slot/hole closure, without the latter's self-intersecting corner surfaces.
-This shortcut is deliberately inapplicable beyond the caps: a positive offset
-there has spherical/toric transitions, not an extended straight extrusion.
+Feature inputs must meet at a BasePath endpoint. Planar mode searches the first
+contact of the complete section; Boolean mode uses an exact convex envelope
+and retains only the solid connected to the remote end. Ambiguity is an error.
+PreparedTrim also exposes document-independent BRep cutting/clearance helpers.
+Its transient caches reuse frames and prismatic offsets across parameter edits.
 """
 
 import json
@@ -31,7 +14,7 @@ import FreeCAD as App
 import Part
 
 from ..core.feature import PostFeature, UpstreamError, body_of, feature_key
-from ..core.geometry import TOLERANCE, solids, vector, xyz, placed
+from ..core.geometry import TOLERANCE, solid, solids, vector, xyz, placed, plane_tool
 
 
 def _planar_frame(stock, target, start, end, keep_end):
@@ -250,19 +233,61 @@ def trim_shape(stock, target, start, end, *, clearance=0, planar_cut=True, keep_
     return PreparedTrim(stock, target, start, end).trim(clearance, planar_cut, keep_end)
 
 
+def _curve_trim(stock, target, path, cut_end, clearance):
+    """Search the first contact of the retained stock with tangent cut planes."""
+    if not math.isfinite(clearance):
+        raise ValueError('Clearance must be finite')
+    if clearance < 0:
+        target = solids(target.makeOffsetShape(clearance, TOLERANCE, join=0))
+        clearance = 0
+    overlap = stock.common(target)
+    if not overlap.Solids and (clearance == 0 or stock.distToShape(target)[0] >= clearance):
+        return stock.copy(), None
+    first, last = path.FirstParameter, path.LastParameter
+    if cut_end == 0:
+        first, last = last, first
+    def prefix(fraction):
+        u = first + (last-first)*fraction
+        origin, tangent = path.valueAt(u), path.tangentAt(u)
+        inward = tangent * (1 if cut_end == 0 else -1)
+        retained = stock.common(plane_tool(stock, origin, inward)).removeSplitter()
+        if not retained.Solids:
+            return None, True, origin
+        retained = solid(retained)
+        common = retained.common(target)
+        safe = not common.Solids or common.Volume <= TOLERANCE**3
+        if safe and clearance > 0:
+            safe = retained.distToShape(target)[0] >= clearance
+        return retained, safe, origin
+    samples = [prefix(i/16) for i in range(17)]
+    safe = [item[1] for item in samples]
+    transitions = [i for i in range(16) if safe[i] and not safe[i+1]]
+    if len(transitions) != 1 or any(not safe[i] and safe[i+1] for i in range(16)):
+        raise ValueError('Curved AutoTrim has ambiguous end contact')
+    low, high = transitions[0]/16, (transitions[0]+1)/16
+    while (high-low)*path.Length > TOLERANCE:
+        middle = (low+high)/2
+        if prefix(middle)[1]:
+            low = middle
+        else:
+            high = middle
+    retained, _, point = prefix(low)
+    if retained is None:
+        raise ValueError('Target consumes the retained endpoint')
+    return retained, point
+
+
 class AutoTrim(PostFeature):
     kind = "AutoTrim"
     material_categories = ("*",)
-    allow_multiple_solids = True
 
     def __init__(self, obj):
         super().__init__(obj)
-        obj.addProperty("App::PropertyLinkGlobal", "Target", "AutoTrim")
-        obj.addProperty("App::PropertyDistance", "Clearance", "AutoTrim")
-        obj.addProperty("App::PropertyBool", "PlanarCut", "AutoTrim")
+        for typ, name in (("LinkGlobal", "Target"), ("Distance", "Clearance"),
+                          ("Bool", "PlanarCut"), ("Enumeration", "KeepEnd")):
+            obj.addProperty("App::Property" + typ, name, "AutoTrim")
         obj.PlanarCut = True
-        obj.addProperty("App::PropertyEnumeration", "KeepEnd", "AutoTrim")
-        obj.KeepEnd = ["Start", "End"]
+        obj.KeepEnd = ["None", "Start", "End"]
 
     def parameters(self, obj):
         return (feature_key(obj.Target), obj.Clearance.Value, obj.PlanarCut, str(obj.KeepEnd))
@@ -278,25 +303,76 @@ class AutoTrim(PostFeature):
             raise UpstreamError(target.Label + ": " + target.ErrorMsg)
         transform = body.getGlobalPlacement().inverse().multiply(target_body.getGlobalPlacement())
         data = json.loads(previous.ProcessData)
-        if obj.PlanarCut and data.get('path_type', 'Line') != 'Line':
-            raise ValueError('Planar AutoTrim currently requires a straight BasePath; use Boolean mode')
-        tangent = App.Rotation(*data["frame_rotation"]).multVec(App.Vector(0, 0, 1))
-        origin = vector(data["frame_origin"])
         geometry_key = (feature_key(previous), feature_key(target), tuple(transform.toMatrix().A))
         if geometry_key != getattr(self, "_geometry_key", None):
-            self._prepared = PreparedTrim(previous.Shape, placed(target.Shape, transform),
-                                          origin + tangent * data["start"],
-                                          origin + tangent * data["end"],
-                                          _init_prism(target, transform))
+            path = previous.Path
+            target_path = placed(target.Path, transform)
+            ends = [path.valueAt(p) for p in (path.FirstParameter, path.LastParameter)]
+            matches = [i for i, p in enumerate(ends)
+                       if Part.Vertex(p).distToShape(target_path)[0] <= TOLERANCE]
+            if not matches:
+                raise ValueError('A BasePath endpoint must lie on the target BasePath; internal cuts are forbidden')
+            self._matches, self._ends = matches, ends
+            self._tool, self._prism = placed(target.Shape, transform), _init_prism(target, transform)
+            self._whole_tool = self._tool
+            self._prepared = PreparedTrim(previous.Shape, self._tool, *ends, self._prism)
+            self._hull = None
+            self._end_key = None
             self._geometry_key = geometry_key
-        result, point = self._prepared.trim(obj.Clearance.Value, obj.PlanarCut, str(obj.KeepEnd))
-        if point is not None:
-            data["end" if obj.KeepEnd == "Start" else "start"] = (point - origin).dot(tangent)
-        data.setdefault("operations", []).append({"type": self.kind, "target": target.Name,
-            "clearance": obj.Clearance.Value, "planar_cut": obj.PlanarCut,
-            "keep_end": str(obj.KeepEnd), "plane_origin": xyz(point) if point is not None else None})
-        return result, data
+        if len(self._matches) == 1:
+            cut_end = self._matches[0]
+        elif obj.KeepEnd == 'None':
+            raise ValueError('Both endpoints meet the target path; choose Start or End')
+        else:
+            cut_end = int(obj.KeepEnd == 'End')
+        if len(self._matches) == 2 and self._end_key != cut_end:
+            # Both ends can meet a curved target. Isolate the selected contact
+            # so trimming it cannot machine the opposite end as a side effect.
+            midpoint = (self._ends[0]+self._ends[1])/2
+            toward_cut = self._ends[cut_end]-self._ends[1-cut_end]
+            self._half_tool = plane_tool(self._whole_tool, midpoint, toward_cut)
+            middle_face = min(self._half_tool.Faces, key=lambda f: (f.CenterOfMass-midpoint).Length)
+            if previous.Shape.common(self._whole_tool).common(middle_face).Area > TOLERANCE**2:
+                raise ValueError('End contacts meet through interior material; trimming is ambiguous')
+            self._tool = self._whole_tool.common(self._half_tool)
+            self._prepared = PreparedTrim(previous.Shape, self._tool, *self._ends)
+            self._hull = None
+            self._end_key = cut_end
+        if obj.PlanarCut:
+            if data['path_type'] == 'Line':
+                shape, point = self._prepared.trim(obj.Clearance.Value, True,
+                                                   'End' if cut_end == 0 else 'Start')
+            else:
+                shape, point = _curve_trim(previous.Shape, self._tool, previous.Path,
+                                           cut_end, obj.Clearance.Value)
+        else:
+            if self._hull is None:
+                from ..core.hull import convex_hull
+                tool, prism = convex_hull(self._whole_tool, self._prism)
+                if len(self._matches) == 2:
+                    tool, prism = tool.common(self._half_tool), None
+                self._hull = PreparedTrim(previous.Shape, tool, *self._ends, prism)
+            shape, point = self._hull.trim(obj.Clearance.Value, False)
+            # A hull may split the stock only at its selected endpoint. Keep
+            # exactly one solid connected to the other original endpoint.
+            from ..core.geometry import end_caps
+            remote_index = 1-cut_end
+            direction = App.Rotation(*data['path_rotations'][remote_index]).multVec(
+                App.Vector(0, 0, 1)) * (1 if remote_index else -1)
+            caps = end_caps(previous.Shape, direction, self._ends[remote_index], self._ends[cut_end])
+            remote = Part.makeCompound(caps)
+            candidates = [s for s in shape.Solids if s.common(remote).Area > TOLERANCE**2]
+            if len(candidates) != 1:
+                raise ValueError('AutoTrim must leave one unambiguous endpoint-connected solid')
+            shape = candidates[0]
+        if point is not None and data['path_type'] == 'Line':
+            tangent = App.Rotation(*data['frame_rotation']).multVec(App.Vector(0, 0, 1))
+            data['start' if cut_end == 0 else 'end'] = (point-vector(data['frame_origin'])).dot(tangent)
+        data['operations'].append({'type': self.kind, 'target': target.Name,
+            'clearance': obj.Clearance.Value, 'planar_cut': obj.PlanarCut,
+            'cut_end': 'End' if cut_end else 'Start', 'plane_origin': xyz(point) if point else None})
+        return shape, data
 
     def loads(self, state):
         super().loads(state)
-        self._geometry_key = self._prepared = None
+        self._geometry_key = self._prepared = self._hull = self._end_key = None

@@ -126,7 +126,7 @@ class CurveBodyTests(unittest.TestCase):
         self.assertGreater(abs(json.loads(init.ProcessData)['end']-length),0.1)
         self.assertAlmostEqual(json.loads(init.ProcessData)['end'],curve.toShape().Length,places=5)
 
-    def test_mixed_batch_and_straight_only_operations(self):
+    def test_mixed_batch_and_curved_miter(self):
         curve = self.path(spline().toShape())
         line = self.path(Part.makeLine(App.Vector(300,0,0),App.Vector(300,100,0)))
         arc = self.path(Part.makeCircle(50,App.Vector(),App.Vector(0,0,1),0,90))
@@ -135,12 +135,13 @@ class CurveBodyTests(unittest.TestCase):
         self.assertTrue(all(not b.Tip.ErrorMsg for b in bodies))
         self.assertIsNone(_init_prism(bodies[0].Tip,App.Placement()))
         miter = add_miter(bodies[0])
-        self.assertIn('straight BasePath',miter.ErrorMsg)
+        self.assertEqual(miter.ErrorMsg,'')
+        self.assertTrue(miter.Shape.isValid())
         trim = add_auto_trim(bodies[2],bodies[1])
-        self.assertIn('straight BasePath',trim.ErrorMsg)
+        self.assertIn('endpoint',trim.ErrorMsg)
         trim.PlanarCut = False
         self.doc.recompute()
-        self.assertEqual(trim.ErrorMsg,'')
+        self.assertIn('endpoint',trim.ErrorMsg)
         closed = self.path(Part.makeCircle(20))
         names = [o.Name for o in self.doc.Objects]
         with self.assertRaisesRegex(ValueError,'open edge'):

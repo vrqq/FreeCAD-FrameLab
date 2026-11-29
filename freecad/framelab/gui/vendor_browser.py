@@ -3,7 +3,20 @@
 from PySide import QtCore, QtGui as QtWidgets
 import FreeCADGui as Gui
 
-from ..core.vendor import asset_catalogue, is_profil, link_vendor_asset
+from ..core.vendor import asset_catalogue, is_profil, link_vendor_asset, resolve_asset
+
+
+def thumbnail(label, path=''):
+    label.clear()
+    label.setText('无预览图')
+    if path:
+        reader = QtWidgets.QImageReader(path)
+        size = reader.size()
+        if size.isValid():
+            reader.setScaledSize(size.scaled(QtCore.QSize(144, 112), QtCore.Qt.KeepAspectRatio))
+            image = reader.read()
+            if not image.isNull():
+                label.setPixmap(QtWidgets.QPixmap.fromImage(image))
 
 
 class AssetTableModel(QtCore.QAbstractTableModel):
@@ -48,6 +61,9 @@ class AssetBrowser(QtWidgets.QDialog):
         self.asset_path = None
         self.records = tuple(a for a in (asset_catalogue() if records is None else records)
                              if kind is None or a.kind == kind)
+        self.search_index = [(a, (a.vendor,) + a.category,
+                              ' '.join((a.path, a.label, a.vendor, a.description,
+                                        *a.category, *a.aliases)).casefold()) for a in self.records]
         self.page, self.matches = 0, []
         layout = QtWidgets.QVBoxLayout(self)
         search_row = QtWidgets.QHBoxLayout()
@@ -135,12 +151,9 @@ class AssetBrowser(QtWidgets.QDialog):
         item = self.categories.currentItem()
         category = tuple(item.data(0, QtCore.Qt.UserRole) or ()) if item else ()
         self.matches = []
-        for asset in self.records:
-            path = (asset.vendor,) + asset.category
+        for asset, path, haystack in self.search_index:
             if path[:len(category)] != category or (self.available.isChecked() and not asset.available):
                 continue
-            haystack = " ".join((asset.path, asset.label, asset.vendor, asset.description,
-                                 *asset.category, *asset.aliases)).casefold()
             if all(term in haystack for term in terms):
                 self.matches.append(asset)
         self.page = 0
@@ -172,16 +185,7 @@ class AssetBrowser(QtWidgets.QDialog):
         self.buttons.button(QtWidgets.QDialogButtonBox.Ok).setEnabled(asset.available)
         self.details.setText(asset.label + "\n" + asset.path + "\n" +
                              " / ".join(asset.category) + "\n" + asset.description)
-        self.thumbnail.clear()
-        self.thumbnail.setText("无预览图")
-        if asset.preview:
-            reader = QtWidgets.QImageReader(asset.preview)
-            size = reader.size()
-            if size.isValid():
-                reader.setScaledSize(size.scaled(QtCore.QSize(144, 112), QtCore.Qt.KeepAspectRatio))
-                image = reader.read()
-                if not image.isNull():
-                    self.thumbnail.setPixmap(QtWidgets.QPixmap.fromImage(image))
+        thumbnail(self.thumbnail, asset.preview)
 
     def accept(self, *args):
         if self.asset_path:
@@ -208,6 +212,10 @@ class ProfilSelector(QtWidgets.QWidget):
         self.message = QtWidgets.QLabel()
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
+        self.thumbnail = QtWidgets.QLabel()
+        self.thumbnail.setFixedSize(144, 112)
+        self.thumbnail.setAlignment(QtCore.Qt.AlignCenter)
+        layout.addWidget(self.thumbnail)
         self.refresh(current)
         self.path.textEdited.connect(self.edit_path)
         self.path.returnPressed.connect(self.load)
@@ -216,12 +224,19 @@ class ProfilSelector(QtWidgets.QWidget):
     def refresh(self, current=None):
         self.current = current
         self.path.setText(getattr(current, "AssetPath", current.Name) if current else "")
+        try:
+            path = resolve_asset(current.AssetPath).preview if current else ''
+        except (AttributeError, ValueError):
+            path = ''
+        thumbnail(self.thumbnail, path)
 
     def edit_path(self, text):
         self.current = None
 
     def resolve(self):
         path = self.path.text().strip()
+        if self.current is not None and path in (self.current.Name, getattr(self.current, 'AssetPath', '')):
+            return self.current
         if path.startswith("VendorReference/"):
             path = path[len("VendorReference/"):]
         obj = self.doc.getObject(path) if path else None

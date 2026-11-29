@@ -1,6 +1,9 @@
 # FrameLab 快速型材生成Workbench
 
 > 本文描述目标设计，不代表相关功能已经实现。
+> 效率优先，不考虑向前兼容。
+> 除 Spike-Dev-Record 除非明确说明 否则不要修改该文件的其他Section
+> 代码中的注释使用英文
 
 ## Introduction
 
@@ -9,15 +12,16 @@ GUI和无GUI共用同一套函数入口，FCMacro、Python脚本也可以载入�
 
 **Glossary**
 
-- Profil：型材截面定义，包含闭合截面、对齐点和槽位等接口。
-- Body：一个`PartDesign::Body`，表示一根加工后的型材。
-- BasePath：Line、Arc、BSpline或其他Body的边，Profil沿它sweep生成Body。
-- PostFeature：Body内顺序执行的`PartDesign::FeaturePython`。首项固定为`Init`，后续步骤读取前一步的完整Shape。
+- Profil: 型材截面定义，包含闭合截面、对齐点和槽位等接口。
+- Body: 一个`PartDesign::Body`，表示一根加工后的型材。
+- BasePath: Line、Arc、BSpline或其他Body的边，Profil沿它sweep生成Body。
+- PostFeature: Body内顺序执行的`PartDesign::FeaturePython`。首项固定为`Init`，后续步骤读取前一步的完整Shape。
+- XXCtrl: 跨Body加工时 关联若干个`Body.PostFeature`的 controller 提供各自的加工参数。
 
 **Model in GUI (ViewProvider)**
 
 - FileCurrentFile.FCStd
-    - Part
+    - Assembly
         - Sketch1（用户自定义sketch）
         - Group—Geometry（用户自定义分组）
         - ALU001_2020（`PartDesign::Body`）
@@ -32,14 +36,17 @@ GUI和无GUI共用同一套函数入口，FCMacro、Python脚本也可以载入�
               `props.Controller = AutoMiterJointCtrl01`
             - Drill
             - ALUAutoMount
-              `props.Controller = ALUAutoMountCtrl01`
+              `props.Controller = ALUAutoMountCtrl01.Args`
         - ALU003_4040（`PartDesign::Body`）
             - Init
             - ALUAutoMount
-              `props.Controller = ALUAutoMountCtrl01`
+              `props.Controller = ALUAutoMountCtrl01.Args`
         - AutoMiterJointCtrl01（`App::FeaturePython`，保存接缝参数）
           `props.Inputs = [ALU001_2020.Chamfer, ALU002_2040.Init]`（`App::PropertyLinkListGlobal`）
-        - ALUAutoMountCtrl01（`App::FeaturePython`，计算自动紧固连接参数）
+          `props.DeleteListner = [ALU001_2020.AutoMiterJoint, ALU002_2040.AutoMiterJoint]`（`App::PropertyLinkListGlobalHidden`）
+        - ALUAutoMountCtrl01 `App::FeaturePython`
+          `props.JointListener` 监听约束关系是否发生变化 若无对应约束关系 suppress current Ctrl
+          - Args (`App::FeaturePython`，计算自动紧固连接参数)
           `props.Inputs = [ALU002_2040.Drill, ALU003_4040.Init]`（`App::PropertyLinkListGlobal`）
           `props.Connector = TPlate001.Init`（`App::PropertyLinkGlobal`）
           `props.FastenPositions = [AInner, AOuter]`（`App::PropertyLinkList`）
@@ -57,21 +64,21 @@ GUI和无GUI共用同一套函数入口，FCMacro、Python脚本也可以载入�
           `props.AttachmentSupport`指向ALUAutoMountCtrl01下的AOuter。
             - Init（`PartDesign::FeaturePython`，几何来源为vendor库）
 
-树中子对象表示实际Group成员，`props`行只说明属性，不表示子对象。附着使用原生`AttachmentSupport / MapMode / AttachmentOffset`属性，`AttachmentSupport`的类型为`App::PropertyLinkSubList`。
+树中子对象表示实际Group成员（`props`表示属性而非Group成员）。附着使用原生`AttachmentSupport / MapMode / AttachmentOffset`属性，`AttachmentSupport`的类型为`App::PropertyLinkSubList`。
 
 `Body.Group`顺序就是加工顺序和显示顺序。`Init`不能移动或删除；其他步骤可以调整顺序或删除，所有操作均使用Document transaction。
-
 - PostFeature只能在同一`Body.Group`内移动，移动后按顺序重设`obj.BaseFeature`。
-- 移动若导致循环引用，则拒绝此次移动。使用FreeCAD原生循环依赖检测，失败时回滚事务。
-- 指向被移动PostFeature的固定Link保持不变；为维护加工顺序而自动创建的Link除外。
-- 删除PostFeature后，引用它的Link会自动清空。直接引用者设置`ErrorMsg`，后续步骤重算时逐步传递错误。
+  - `obj.BaseFeature` 为`PartDesign::FeaturePython` 自带的加工顺序管理变量，首个应当设置`BaseFeature=None`，且该变量不能指向所属Body
+- 移动若导致循环引用，FreeCAD自带的循环依赖检测会提示错误，此时回滚整个transaction。
+- 指向被移动PostFeature的固定Link保持不变。（删除PostFeature后，引用它的Link会自动清空。）
+- PostFeature出错时设置`prop.ErrorMsg`，而非`raise Exception`，后续步骤重算时 依靠`ErrorMsg`逐步传递错误。
+  - `ErrorMsg`为空表示正常，此时并由`ViewProvider`设置warning图标。
+  - 上游`ErrorMsg`非空时，应设置当前`ErrorMsg`，使错误继续传到下游。
+  - 出错节点在Report view中输出warning；（若仅因上游`ErrorMsg`原因报错，则不在ReportView中输出错误）
 
-PostFeature出错时设置`ErrorMsg`，不向外抛出异常。
-
-- `ErrorMsg`为空表示正常。
-- 若有错误则不显示Shape，并由`ViewProvider`设置warning图标。
-- 上游`ErrorMsg`非空时，应设置当前`ErrorMsg`，使错误继续传到下游。
-- 出错节点在Report view输出warning；若仅因上游`ErrorMsg`报错，则不重复输出消息。
+**GUI**
+- Panel应控制宽度
+- 标准按钮返回Qt5/Qt6兼容的整数位掩码。
 
 ## Source Code Structure
 
@@ -86,38 +93,48 @@ PostFeature出错时设置`ErrorMsg`，不向外抛出异常。
 ## Body和PostFeature
 
 **Body `PartDesign::Body`**
+- using `Part::AttachExtensionPython` to enable 'Attachment', then attach placement to 'BasePath' by MapMode='NormalToEdge'
+  - 后续PostFeature 应使用局部位置
+- prop `BasePath`: 该property通过Attachment计算得出 
+  - `obj.setEditorMode("BasePath", 1)` 1 -- read-only
+  - `obj.addProperty("App::PropertyLinkGlobal", 1+2+8)` 1Prop_ReadOnly + 2Prop_Transient + 8Prop_Output
 
-- `BasePath`：`App::PropertyLinkSub`，指向一条连续路径。
-- 应在Body下方的PostFeature中 使用`mustExecute()`监听Body属性变化，以保证后续依赖链正常处理。例如Body的位置变化时 其内部的PostFeaure不会收到更新。（Body依赖于PostFeature而非相反）
-- `execute()`成功后更新快照，文档恢复时清空快照
+在ModelTree 和 ObjectGroup层级 中: Body应放置在 BasePath同级的位置 (若失败 则放到Document级别)
+- Function: `create_body`
 
 **PostFeature通用规则**
 
-- 每一步保存加工到当前步骤的完整加工参数（钻孔位置等）。
-- 每类PostFeature声明支持的`Profil.MaterialCategory`，不满足时设置`ErrorMsg`。
+- 每一步保存加工到当前步骤的完整加工参数（如钻孔位置等），到`obj.ProcessData`，后续步骤续写该值 逐级保留。
+- 每类PostFeature 有其支持的`Profil.MaterialCategory`，不满足时设置`ErrorMsg`。
+- PostFeature被引用时 通常为`App::PropertyLinkGlobal` / `App::PropertyLinkListGlobal`。
+- 有外部controller的PostFeature（例如AutoMiterJoint），在`execute()`中 各自修改各自的Shape，依赖关系参见后续章节
 
-使用外部controller的PostFeature（例如AutoMiterJoint）在各自Body内链接controller，并在`PostFeature.Proxy.execute()`中生成Shape。
+### PostFeature: Init
+从 Body.Attachment 获取BasePath，并修改 `Body.BasePath` 变量，把Profil按XY偏移(XYOffset) 绕局部Z旋转(Angle)，沿BasePath sweep成初始实体。Init支持单条非零、开放边（Line、Arc、BSpline），闭合路径和多边连续路径暂不支持。曲线使用OCCT corrected Frenet扫掠，保留截面孔。
 
-- controller内的Link只能引用该PostFeature之前的步骤。
-- Nut、Bolt、T-Plate等连接件是独立的Link或Body，不藏在PostFeature里。
-- 外部controller引用Body内的PostFeature时，单个引用使用`App::PropertyLinkGlobal`，列表使用`App::PropertyLinkListGlobal`。
+- prop `Profil` : `App::PropertyLinkGlobal` 截面asset
+- prop `AlignID` : `App::PropertyEnumeration` 当前坐标轴 Align到截面的哪个点 (根据所选asset 其内容不同)
+- prop `Angle`：`App::PropertyAngle` 截面绕路径切向旋转的角度。
+- prop `XYOffset` : `App::PropertyVectorDistance` 在Profil根据AlignID对齐后 在XY方向的偏移。
+- 曲线路径沿前一截面平行传递方向，避免无故扭转。
 
-### Init
-
-把Profil沿BasePath sweep成初始实体。
-
-- `Profil`：截面资产或用户截面。
-- Task Panel 的 Profil 仅保留文本输入框和“浏览…”按钮。输入逻辑资产ID（如`apas/ALU_P6_2020`）、文档对象Name或`VendorReference/对象Name`，按Enter载入；预览和确认也会解析输入。浏览器按供应商/类别及搜索选择vendor截面。切换Profil后保留仍有效的AlignmentId，否则选择新截面的首个对齐点；预览、确认和取消均参与当前事务。
-- GUI属性编辑器直接修改`Init.Profil`后，在下一轮GUI事件中合并触发一次文档重算，更新Init及后续PostFeature/Body；遵循文档的冻结重算设置。无GUI脚本仍按FreeCAD惯例显式调用`doc.recompute()`。
-- Task Panel标签置于字段上方，向量分量纵向排列，避免宽数值框横排撑大任务栏；标准按钮返回Qt5/Qt6兼容的整数位掩码。
+**TaskPanel GUI**
+内容和Init 上述properties相同
+- Profil: 文本输入框和“Browser”按钮, 值为AssetID（如`apas/ALU_P6_2020`）
+  - Browser打开浏览器，按供应商/类别及搜索选择vendor截面。
+  - 若输入文本 则需按Enter 载入相关Asset
+  - 载入成功显示预览 (有的Profil有预览图)
+- 切换Profil后AlignID 应联动更新
+- Task Panel标签置于字段上方，向量分量纵向排列，
 - `AlignmentId`：Profil中的稳定对齐点ID。
-- `Offset.x / Offset.y`：对齐后在Profil局部XY方向的偏移。
-- `Angle`：截面绕路径切向旋转的角度。
-- `ReferenceDirection`：路径起点的局部X参考方向。
+- `Offset.x / Offset.y`：
+- 双击PostFeature: Init 应打开该面板编辑
 
-截面先把`AlignmentId`移到路径原点，再按局部XY偏移、绕局部Z旋转，最后映射到路径坐标系。局部Z沿路径切向，X由`ReferenceDirection`投影得到，Y取`Z × X`；曲线路径沿前一截面平行传递方向，避免无故扭转。
+### Button: CreateBody
+Button in Toolbox 一键创建Body，支持选择多条BasePath后 按相同参数批量创建。
+点击该Button后 弹出 Init相通的TaskPanel 完成创建Init PostFeature。
 
-### Drill
+### Drill (SKIP IN THIS VERSION)
 
 沿一条参考直线在当前Shape钻孔，可选攻丝。
 
@@ -132,58 +149,63 @@ PostFeature出错时设置`ErrorMsg`，不向外抛出异常。
 几何始终按`Diameter`切除。选择螺纹后，用vendor推荐底孔校验孔径；缺少数据或尺寸不匹配只记录warning，不私自改值，也不把该孔标成已验证加工参数。
 
 ### Miter
+手动单型材的角落裁切，先沿BasePath端点切线定位切割平面的原点，再按法向量建立平面；将端头材料沿同一切线延长补齐至整个切割平面，切除平面外侧的多余材料，保留型材内部一侧。
+延长时，按法相量方向延长直线（而非曲线）。
 
-先沿BasePath端点切线定位切割平面的原点，再按法向量建立平面；将端头材料沿同一切线延长补齐至整个切割平面，切除平面外侧的多余材料。
-
-- `Side`：`Start / End`。
-- `Extension`：控制切割平面原点沿端点外向切线的位移，正数向外、负数向内，支持FreeCAD表达式。它不是材料补齐长度的上限。
+- `Side`：enum(`Start / End`)。
+- `Extension`：控制切割平面原点，正数时 沿端点外向切线方向延长，负数时向回缩，支持FreeCAD表达式。
+  - 该变量控制"切割面原点"位置 而非材料补齐长度的上限。（不能留下缺角或残余平端面。）
+  - 例如：20×20 mm的居中截面沿Z方向从0延伸至100 mm，`Side = End`、`Extension = 10 mm`、`PlaneNormal = (1, 0, 1)`时，切面为`x + z = 110`；最终端面覆盖`z = 100…120 mm`，材料须补齐到120 mm。
 - `PlaneNormal`：切割平面的非零法向量，以端点局部坐标系表示；平面原点为延长后的端点对齐点。
-
-计算顺序：
-
-1. 由BasePath端点及前序加工记录确定当前端点，按`Side`沿外向切线移动`Extension`，得到切割平面原点。
-2. 将端点局部坐标系中的`PlaneNormal`转换到Body坐标系，建立切割平面。法向量取反不改变结果；平面与路径切线平行时写入`ErrorMsg`。
-3. 读取前一步完整Shape，计算当前端面各处沿端点外向切线到切割平面的所需距离，延长端头材料以覆盖整个切面。截面孔洞、槽位和另一端已有加工应保留。即使`Extension = 0`或为负，斜面远侧需要的材料也必须补齐。
-4. 按该平面切除多余材料，保留型材内部一侧。最终整个端面落在指定平面上，不能因只延长`Extension`而留下缺角或残余平端面。
-
-例如：20×20 mm的居中截面沿Z方向从0延伸至100 mm，`Side = End`、`Extension = 10 mm`、`PlaneNormal = (1, 0, 1)`时，切面为`x + z = 110`；最终端面覆盖`z = 100…120 mm`，材料须补齐到120 mm。
-
-补齐端头不明确或计算后不是有效Solid时，写入`ErrorMsg`。
+  - 截面法相量 和 端点切线 夹角范围为 0~80度，避免材料延长过长
+- 补齐端头不明确或计算后不是有效Solid时，写入`ErrorMsg`。
 
 ### AutoTrim
-
-用目标Shape自动裁掉当前型材的重叠部分。
-
+用目标Body自动裁掉当前型材的端头重叠部分，要求"当前Body的BasePath"的端点 位于 "目标Body的BasePath"上。
+仅切割端头，不切割Body内部。
 - `Target`：目标PostFeature。
 - `Clearance`：预留间隙，可以为负数，默认0。
 - `PlanarCut`：`True / False`，是否使用平面切割，默认为`True`。
-- `KeepEnd`：`Start / End`，平面切割时保留的路径端，默认为`Start`。
-
-先对Target应用`Clearance`，再判断与输入Shape是否相交；不相交时原样返回，偏置计算失败时设置`ErrorMsg`。切割后若剩余部分被分成多块，则全部保留。
-
-- `PlanarCut = False`：从输入Shape中cut 目标Shape，预留间隙。
-- `PlanarCut = True`：从`KeepEnd`沿BasePath向另一端查找首个满足Clearance的交点，过该点建立垂直于路径切向的平面，保留`KeepEnd`所在半空间内的材料。
+  - `PlanarCut = False`: 按 target's convex hull 切割self Shape
+  - `PlanarCut = True`: 找到两Shape相交的第一个点，过该点以BasePath对应位置的切线方向建立平面，以该平面切割self Shape。
+- `KeepEnd`：enum(None默认 / `Start / End`)，在哪个端头切割，若 仅有一个端头在target BasePath 上则该值无意义
 - 若切割过程中出现多个可能，设置`ErrorMsg`，不继续切割。
 具体算法见源码
 
 ### AutoMiterJoint
-
 至少2个型材的BasePath端点在同一点相交时，自动生成对角接缝。各路径从公共端点指向内部的单位切向量记为`t_i`，两两夹角须满足`10° < angle < 170°`，支持非共面、曲线路径。
+- prop `Controller`: `App::PropertyLinkGlobal`
 
-controller属性：
-- `Inputs`：各Body中位于AutoMiterJoint之前的PostFeature列表。
-- `JointPoint`：公共端点。
-- `Tolerance`：端点和布尔运算容差。
-- `Clearance`：接缝预留间隙，默认为0，可以为负数，切面向各自保留侧偏移`Clearance / 2`，若为负数则为重叠（显示为重叠即可）。
-- `JointMode`：接缝规则
+**(App::FeaturePython) controller**
+- prop `Inputs`: `App::PropertyLinkListGlobal` 各Body中位于 当前AutoMiterJoint之前的 "那一条PostFeature"。
+  - 1Prop_ReadOnly + 2Prop_Transient + 8Prop_Output
+- prop `DeleteListner`: `App::PropertyLinkListGlobalHidden` 指向各Body中的AutoMiterJoint 监听delete。
+  - 1Prop_ReadOnly + 2Prop_Transient + 8Prop_Output
+- prop `JointMode`: enum接缝规则
   - Equal: 所有型材平分
   - FirstPriority: Inputs[1] 占用最大空间，其余构件在剩余空间内平分。
   - FirstTwoPriority: Inputs[1]和Inputs[2]平分，其余构件在剩余空间内平分。
+- prop `Clearance`: 接缝预留间隙，默认为0，可以为负数，切面向各自保留侧偏移`Clearance / 2`，若为负数则为重叠（显示为重叠即可）。
+- prop `AutoJointPoint`: 默认开启，每次重算从Inputs的原始路径端点计算唯一公共端点，随Sketch和容器位姿变化更新。旧文档controller恢复时默认升级为自动模式；路径断开或公共端点不唯一时设置ErrorMsg。
+- prop `JointPoint`：BasePath坐标系下的Joint端点
+  - AutoJointPoint==True: 1Prop_ReadOnly + 2Prop_Transient + 8Prop_Output
+  - AutoJointPoint==False: 可指定固定坐标
+- prop `Tolerance`：端点和布尔运算容差。
 
 处理顺序：
 1. 检查端点在`Tolerance`内重合、路径类别和夹角满足要求。
 2. 把各输入实体沿公共端点向外延长，覆盖整个接头区域，然后再按规则切割。
 具体算法见源码
+
+**AutoMiterJoint Panel**
+双击PostFeature / Controller, 或点击工具栏中的按钮 打开GUI属性编辑器，修改上述值
+
+**更新通知**
+更新通知全部依赖FreeCAD内部机制，具体细节如下：
+- `Body.AutoMiterJoint` 删除时， `Ctrl.DeleteListner` 对应值会自动删除，此时自动触发`Ctrl.execute()` 进而重算剩余Body
+- "`Body.AutoMiterJoint`的前序PostFeaure" 更新时， `Ctrl.execute()` 会被自动触发 进而重算
+- Ctrl 删除时，`Body.AutoMiterJoint` 因 `prop.Controller`变化 从而`PostFeature.execue()`会被自动触发
+  - 当 无关联Ctrl时，应设置ErrorMsg，但保留当前PostFeature。（可能有其他Link仍然指向它）
 
 ### ALUAutoMount
 
@@ -193,55 +215,77 @@ controller属性：
 - `Controller`：指向ALUAutoMountCtrl的Link。
 
 **ALUAutoMountCtrl**
-
-记录选型并计算安装坐标。
-
-- `Inputs`：只读，待连接型材中位于ALUAutoMount之前的PostFeature，在设置各`ALUAutoMount.BaseFeature`时更新。
-- `Connector`：只读，指向连接板的`TPlate.PostFeature`。
-- `Clearance`：安装间隙。
-- `ConnectorPosition`：连接件的安装Datum。
-- `InstallationOffset`：用户设置的安装偏移，类型为`App::PropertyPlacement`，以计算得到的安装坐标系表示。
-- `Slots`：各型材使用的稳定槽位ID列表。
-- `FastenPositions`：紧固件安装Datum列表，使用稳定ID区分各位置。
-- `WarningMsg / ErrorMsg`：恢复Datum等可修复情况记录warning，无法完成计算或恢复时记录错误。
+ALUAutoMountCtrl根据型材位置和连板参数计算螺丝孔位及连接方式。
+记录选型，计算加工位置等。
 
 **ALUAutoMountCtrlPanel**
+当前PostFeature / Ctrl 的编辑器。
 
-双击 'ALUAutoMountCtrl' 或 'ALUAutoMount PostFeature' 打开 Task Panel。
+**Note**
+仅允许使用编辑器和特定函数编辑，不允许通过修改属性编辑内容
 
-- 可选择已有型材、槽位、连接件和紧固件，也可以从vendor库指定型号新增。
-- `Preview`：实时显示计算结果。
-- `Group all connectors`：在controller所在Part下建立`App::DocumentObjectGroup`，收纳连板和紧固件；若已在同一个Group则跳过。
-- Cancel回滚本次事务，OK一次提交。
+## ALUBoard
+仅限铝型材
+选择一组连续的铝型材Body，用这些线生成一个贴在铝型材框上面的“面板/夹层板”。（可以为曲面）
+- 要求其BasePath为闭合的线
+- 要求其slot必须连续（可能Align和Offset导致不连续）
+  - A. 围起来部分内侧slot 例如嵌入式层间隔板 生成的平面位置到slot边缘 无需进入slot
+  - B. 围起来部分的侧面slot 例如桌面、侧板等 生成的平面位置到slot的中心线，无需覆盖slot
+- 在实际的Shape中可能出现
+  - 两型材固定在另一个垂直型材的两端，面板需绕过垂直型材
+  - 两型材对接时可能有Clarance，将Clarance连线跳过组成一个完整的面
 
-算法：
-1. 从Profil接口读取槽位坐标系，检查连接件孔位、螺母、螺栓和槽腔能否贴合。
-2. 为每个连接件和紧固件生成可直接附着的安装Datum，未安装紧固件的槽位也生成安装位置。
-3. 按vendor工艺，在型材上开孔、槽和必要的局部裁切；资料不足时停止自动加工，并写明缺少的字段。
-4. 创建或更新连接件、Nut和Bolt对象及其vendor引用。
-5. 通过`Part::AttachExtensionPython`将连接件附着到ALUAutoMountCtrl下的对应Datum。
+生成的Body如下格式
+- Body (面板板材)
+  - (`FeaturePython` ALUBoardInit) Init
+    prop.inputs = `App::PropertyLinkListGlobal` 指向关联铝型材Body内部的PostFeature
+    prop.slots = enum 动态属性 可选的Slots组合 按inputs动态匹配
+    prop.thickness 默认为slot宽度（即使为侧面时）
+    prop.extension 边延展范围 默认为0
 
-具体连接算法见源码
+**Toolbox Button**
+点击按钮快速创建board
 
-controller通过`App::GroupExtensionPython`管理由其生成的多个Datum
- - Datum仅用于标注连板和螺栓的Attach位置, 由controller的`execute()`直接更新, 不能修改
- - 用户若执意修改 应在controller上触发监听后 恢复原始数值，若失败则设置`ErrorMsg`
+**Panel: ALUBoard**
+快速修改Task，新建board 和 修改已有board时，共用这个Panel，双击Init弹出
 
-每次修改操作均使用Document transaction。
+## Other Tools
 
-**依赖说明**
+### SpatialEdgeMaker
+在当前 Actived Body or Part中，对两个垂直的平面，快速从 sketch中的 Vertex Edge 新建 "三维空间中的 Edge"
+- ToolBox Button: SpatialEdgeMaker 点击打开如下Panel (Task)
+  - Active container: (hint only) 当前活动的 Body或Part
+  - Active Edge: (hint only) 当前要编辑的Edge
+  - Selected Input List: 当前已选择的Edge或Vertex
+  - Buttons: 每个Button一行 功能见下文 若上述list支持该操作 则该Button可点击 否则变灰
+    - 对应 Edge prop.Mode
+    - 点击Buttons中的任意按钮 提交改动或新增Edge，随后上述内容清空，但Panel不关闭
 
-ALUAutoMountCtrl根据型材位置和连板参数计算螺丝孔位及连接方式。
+在当前Active container中有SketchA和SketchB 两个草图互相垂直，支持选择如下的组合 每一条都对应新增单个FeaturePython
+* (OffsetEdge 平移创建边) SketchA.Edge + SketchB.Vertex1 + SketchB.Vertex2 + ... + Sketch.VertexN : 绘制多个Edge, Link to SketchA.Edge (可以为直线、B-Spline), 沿着SketchA的法相量方向 平移至 SketchB.Vertex1 2 ... N 各个平面. (不旋转)
+* (OffsetEdge 平移创建边) SketchB.Vertex1 + SketchA.Edge1 + SketchA.Edge2 + ... + Sketch.EdgeN 绘制一组Edge, Link to SketchA.Edge1 ... N (可以为直线、B-Spline) 沿着SketchA的法相量方向, 平移至 SketchB.Vertex1 平面. (不旋转)
+* (NewProjectedLine 按投影创建Line) Vertex1 + Vertex2 + Vertex3 + Vertex4 : 在空间中找到一个点，其在两个平面产生的投影为(Vertex1, Vertex2), 另一个点的投影为(Vertex3, Vertex4), 将两个点连接为一条直线 Line. (要求Vertex均在Sketch中)
+* (TrimEdgeB 裁切创建Edge) Edge + Vertex1 + Vertex2 : Vertex1和Vertex2两点在Edge上，新增Edge 仅保留所选Edge其中间的部分（通常用于裁切B-spline）
+* 以下2个 要求Edge和Vertex 均在当前container.group范围内 可以在3D空间中也可以在sketch中)
+  * (EdgeTranslateB 创建Edge起点对齐)ge1 + Vertex1 + ... + VertexN : Shadow Edge1 将其起点移动到 Vertex1 ... N 各个点 与之重合
+  * (EdgeTranslateE 创建Edge终点对齐) Edge1 + Vertex1 + ... + VertexN : Shadow Edge1 将其终点移动到 Vertex1 ... N 各个点 与之重合
+  * (NewLine 两点创建Line) Vertex1 + Vertex2 : 直接将 Vertex1 + Vertex2 连接成一条Line
 
-- `Inputs`引用型材的前序PostFeature，`Connector`引用连接板的PostFeature。
-- `ALUAutoMountCtrl.Proxy.onChanged()`监听`Connector`变化，设置或清空对应Body的原生附着。
-- `TPlate.Init.Proxy.mustExecute()`检测Body的附着变化，在重算时触发`Init.execute()`。
-- 更换已挂接Body的附着目标时，先清空旧controller的`Connector`，再建立新关联。
-- 原来未挂接的Body附着到controller的Datum后，由`Init.execute()`设置该controller的`Connector`。
-- controller侧通过`onChanged()`更新附着，Body侧通过`Init.execute()`反向同步引用。
 
-暂时跳过螺栓。
-若内部错误导致双向同步失败，则回滚本次事务。
+`FeaturePython` Edge
+- prop.Input `App::PropertyLinkList`: 参考 Vertex / Edge
+- prop.Mode `enum`: 以哪种方式跟踪边 (OffsetEdge, NewLine, ...)
+
+双击Edge打开Panel 进入编辑模式 并将其Input填入 Selected Input List
+If Active container is `PartDesign::Body`: Using `PartDesign::FeaturePython Edge` 并且 `BaseFeature` 为空 (不存在先后加工顺序)
+If Active container is `Part`: Using `Part::FeaturePython Edge`
+
+### Toolbox: 从两个vertex创建Edge
+工具栏上的按钮，从选择的两个vertex创建直线Edge
+
+### Toolbox: 从闭合的Edge创建面
+工具栏上按钮，从选择的闭合 Edge/Line 创建平面
+
 
 ## Vendor
 
@@ -268,7 +312,151 @@ ALUAutoMountCtrl根据型材位置和连板参数计算螺丝孔位及连接方�
 - APAS：[导入和字段契约](import_apas_dwg.md)
 - Bosch：[源材料目录](sources_bosch_framforge/README.md) / [HTML](sources_bosch_framforge/catalog.html) / [Markdown](sources_bosch_framforge/catalog.md) / [vendor示例](../vendor/bosch_rexroth/README.md)
 
+
+## Idea
+
+### 多Feature联动调用链的几种可能
+**By HiddenLink AutoRemove**
+Body A
+    - PartDesign::FeaturePython InitA
+    - PartDesign::FeaturePython A1
+        prop.LinkArg = App::PropertyLinkGlobal(XXCtrl)
+Body B
+    - PartDesign::FeaturePython InitB
+    - PartDesign::FeaturePython B1
+        prop.LinkArg = App::PropertyLinkGlobal(XXCtrl)
+Part::FeaturePython XXCtrl
+    - prop.InputStep = App::PropertyLinkGlobal(InitA, InitB)
+    - prop.DeleteListener = App::PropertyLinkGlobalHidden(A1, B1)
+
+其中
+- `XXCtrl.prop.InputStep` 例如A的前序变化时，可以通知B
+- `XXCtrl.prop.DeleteListener`当A1删除时，其DeleteListener对应的值会消失，从而触发`XXCtrl.execute()`重算，进而`B.execute()`被触发
+
+**By 2-step Feature**
+Body A
+    - PartDesign::FeaturePython InitA
+    - PartDesign::FeaturePython A1Prev
+    - PartDesign::FeaturePython A1Draw
+        prop.LinkArg = App::PropertyLinkGlobal(XXCtrl)
+Body B
+    - PartDesign::FeaturePython InitB
+    - PartDesign::FeaturePython B1Prev
+    - PartDesign::FeaturePython B1Draw
+        prop.LinkArg = App::PropertyLinkGlobal(XXCtrl)
+Part::FeaturePython XXCtrl
+    - prop.InputStep = App::PropertyLinkGlobal(A1Prev, B1Prev)
+
+其中
+- "A1Prev和A1Draw" 是一体，通过内部脚本控制 两个同时删除，以此保证 "删除A1Draw时 联动删除A1Prev"，然后被动触发`XXCtrl.execute()`
+
+
+
 ## Spike-Dev-Record
+
+**SpatialEdgeMaker 单对象多边与紧凑 GUI（2026-11-29）**
+
+按最新设计，每次模式按钮只创建或更新一个 FeaturePython；多目标复制保存在同一对象的 Compound Shape 内，Input 保留整组有序关联。OffsetEdge 同时支持一条边到多个顶点平面，以及多条草图边到一个顶点平面；编辑时整体替换当前 Edge，不新增额外对象。提交前校验全部输入，一次 Undo 撤销整次操作。
+
+Active container、Active edge 与各自数据同排显示；Selected inputs、Remove input、Clear inputs 同排显示。移除上移、下移、复制按钮，改用鼠标直接拖动列表排序，在三维视图重复点击可追加同一输入。相机拖动不追加输入。新增默认开启的 Preview 复选框，悬停或聚焦可用模式按钮切换预览；琥珀色虚线几何只存在于场景图，不进入文档和 Undo，不可选中，随源几何变化更新，关闭或无效输入时清理。
+
+FreeCAD 1.1.4 中 31 项 SpatialEdgeMaker、9 项闭合边 Face、5 项既有 GUI 和 2 项 Body 激活/关联 Line 回归共 47 项通过，包含真实视口重复点击、鼠标拖动排序、预览切换与清理、无文档修改的预览、多边重算与保存恢复、嵌套位姿、Body 原生历史及 Undo/Redo。鼠标排序在列表内处理，不调用 macOS 原生拖放会话。说明见 [spike_SpatialEdgeMaker](../freecad/framelab/dev/spike_SpatialEdgeMaker/README.md)。
+
+**SpatialEdgeMaker 多目标复制与直连（2026-11-29）**
+
+按更新后的设计将四顶点投影模式改为 `NewProjectedLine`，新增直接连接两个草图或空间顶点的 `NewLine`，要求输入在活动容器 Group 范围内。OffsetEdge、EdgeTranslateB、EdgeTranslateE 支持一个 Edge 和多个目标 Vertex；每个目标生成独立关联边，复制保留曲线且不旋转。新增 `apply_spatial_edges` API，先校验所有目标再一次提交；编辑时第一个目标更新活动 Edge，其余目标新增 Edge，整次按钮操作只占一个 Undo。Task 提供六个模式按钮，提交后清空输入并继续打开。已有四投影 NewLine 对象恢复为 NewProjectedLine，避免和新直连模式混淆。
+
+FreeCAD 1.1.4 中 28 项 SpatialEdgeMaker、9 项闭合边 Face、5 项既有 GUI 和 2 项 Body 激活/关联 Line 回归共 44 项通过，覆盖多目标曲线与独立链接、批量编辑和 Undo/Redo、无效末项整批拒绝、模式保存恢复，以及 Body Tip、加工链接与可见性保持。接口和复现说明见 [spike_SpatialEdgeMaker](../freecad/framelab/dev/spike_SpatialEdgeMaker/README.md)。
+
+**SpatialEdgeMaker 空间关联边（2026-11-29）**
+
+实现 `FrameLab_SpatialEdgeMaker` 工具栏命令、持续选择 Task 和 `create_spatial_edge / update_spatial_edge` API，支持 OffsetEdge、NewLine、TrimEdgeB、EdgeTranslateB、EdgeTranslateE。按真实点击顺序保留投影配对，校验草图平面垂直及公共轴坐标一致；曲线复制和裁切保留原始 BRep，不用折线替代。平移模式要求输入位于活动容器 Group 范围内。Input 使用所要求的 PropertyLinkList，InputElements 显示子元素名，隐藏 References 用原生 LinkSubList 跟踪拓扑重命名，并保持跨草图交替选择及重复投影的顺序。
+
+Part 内创建 Part::FeaturePython，Body 内创建 BaseFeature 为空的 PartDesign::FeaturePython；保留已有 Tip、实体和加工链接。独立 Body 边使用原生 Part BRep 显示器，避免显示一条边时隐藏其他边和实体；恢复文档后重新应用已保存的参考边可见性。双击树中 Edge 打开相同编辑面板；每次模式按钮独立提交并清空输入和活动边，Panel 保持打开，Close 不撤销已提交操作。选择及文档监听随面板关闭清理，支持嵌套容器变换、错误清空与恢复、缓存、Undo/Redo 和保存重开。
+
+FreeCAD 1.1.4 中 20 项 SpatialEdgeMaker、9 项闭合边 Face、5 项既有 GUI 和 2 项 Body 激活/关联 Line 回归共 36 项通过；包含实际树行双击、草图边重编号、重复投影、Body 可见性与原生历史保持。Undo 检查在 MCP 外层事务关闭后的 GUI 回调中运行。复现模型、脚本入口及测试说明见 [spike_SpatialEdgeMaker](../freecad/framelab/dev/spike_SpatialEdgeMaker/README.md)；未跑无关全量测试。
+
+**ALUBoard 关联面板（2026-11-28）**
+
+实现 `FrameLab_ALUBoard` 工具栏按钮、共享创建/编辑 Task Panel，以及 `board_plans / create_alu_board / update_alu_board` API。输出为原生 Body + `ALUBoardInit` Init；`Inputs` 固定链接所选铝型材 PostFeature，`Slots` 根据实际槽口、AlignID、XYOffset、Angle 和曲线平行传递动态匹配。内嵌板到内侧槽口，厚度居中；侧板到槽中心线，厚度向外。默认厚度取所选槽口最小宽度，Extension 支持正负。原始 BasePath 必须闭环，加工后实际实体的 Clearance 不会切断面板边界。创建时捕获同容器内其他铝型材 PostFeature 为 Obstacles，按实际 Shape 避让立柱；新增或跨容器障碍可通过 API 显式指定。原生全局链接参与重算，不自动追随后续 Tip，以免形成依赖循环。
+
+平面、圆柱和线性拉伸 B-spline 曲面采用专门构造，其他曲面通过对应槽轨迹、厚度校验和缝合生成；避免对一般 B-spline 面调用可能耗时且失败的整体 offset。曲线正向延展按弧长延长端部 Bezier 多项式，负向裁短。结果要求有效单实体；输入错误清空 Init.Shape 并设置 ErrorMsg，槽组合失效时保留原选择，不静默换面。FreeCAD 1.1.4 中 19 项 ALUBoard、9 项闭合边 Face 和 5 项既有 GUI 回归共 33 项通过，覆盖曲线及正负延展、立柱避让、槽位偏移、默认厚度、失效恢复、固定输入、缓存、容器变换、事务、Undo/Redo、保存重开和双击编辑。原生 UndoCount 检查在 MCP 外层事务关闭后的 GUI 回调中运行。复现模型和接口说明见 [spike_ALUBoard](../freecad/framelab/dev/spike_ALUBoard/README.md)；未跑无关全量测试。
+
+**从闭合边创建关联 Face（2026-11-28）**
+
+新增工具栏命令 `FrameLab_FaceFromClosedEdges` 和无 GUI API `create_face(links, parent=None)`。支持跨 Line、Sketch 选择无序 Edge，以及选择整个 Line/Wire；`Edges` 保存全局子元素链接，源边或容器位姿变化时重算。输出放入激活的 Part/Assembly，不进入 Body。优先创建平面，四边非共面边界尝试保留原曲线的 ruled surface，其他边界通过 OCCT filling 创建并校验边界误差；开放、分离、分叉或交叉边界拒绝创建。源边失效时清空 Shape 并设置 `ErrorMsg`，恢复后可重算。FreeCAD 1.1.4 中 `test/test_face_freecad.py` 的 9 项测试通过，覆盖 Sketch B-spline/Line 混合边界、非共面 filling、容器变换、错误恢复、Undo/Redo 和保存重开；实际 `Line027.Edge1 / Sketch033.Edge4 / Line029.Edge1 / Sketch030.Edge13` 边界生成有效曲面，面积约 627527.99 mm²。
+
+**基于截面墙面与共享分区的 AutoMiterJoint（2026-11-20）**
+
+查阅二体/分支斜接、二维/三维直骨架、OCCT General Fuse 与有根图分区资料。切面由实际截面外墙的斜投影确定，等宽为角平分面，异宽使用匹配对角面；不再强迫三个独立切面共用一个拟合点。一次 General Fuse 建立包络/切面的共享分区，显式处理循环偏好与不连远端的楔块；沿已有面归属和精炼，不新增修补平面。允许 180° 对向构件和无共同三重体积的连通接头。加工仍限于延长 stock 的两两交集，保留域外远端连通材料并移除切离的废料，不移动 Body/BasePath。模式切换缓存延长 stock 和域外原材料，源几何、位姿、选端、间隙或公差变化时失效。
+
+72 组实心截面和 30 组 Bosch 槽型截面定向验证通过，覆盖两体多角度、120° 三分支、空间正交、2040 配两根共面 2020、多角度及错位端面；另检查优先模式与独立双体一致、无新增悬空端面/冗余同面边、刚体变换、正负间隙、链式重算、缓存、Undo/Redo 和保存恢复。当前文档三根均为 cornerCD；第三根轴线约 0.312183 mm 偏差留下的真实窄边不能在“只加工交集”限制下消除，不伪称完全无露面。研究、算法边界与可编辑 Bosch 示例生成入口见 [spike_miter_partition](../freecad/framelab/dev/spike_miter_partition/README.md)。未跑无关全量测试。
+
+**FirstTwoPriority 同级斜接与反向端面修正（2026-11-20）**
+
+每个优先级使用本级截面中心轴拟合分界点；高优先级先完成连续的同级斜接，后级只接收前级实际未占用区域。修正第三根改变 ALU001/ALU002 的 45° 分界，以及 ALU001 越过同级型材包络后重新获得材料产生反向端面的情况。当前 AutoMiterJointCtrl003 已更新：原约 133.17 mm² 反向端面为 0，配合面相对、三根无重叠，Body/BasePath 坐标保持不变。新增与独立双型材斜接对比、45° 共面接触、同级互换、模式切换和保存恢复定向检查；不跑全量测试。
+
+**角点 AlignID 与偏置/错轴端部斜接（2026-11-20）**
+
+Bosch 相邻槽面交点新增 cornerAB、cornerBC 等 AlignID，同面槽跳过，包含 L 型内凹角与圆角的虚拟墙面交点。自动斜接按局部端部选端、按实际截面中心轴拟合分界位置，允许 BasePath 不共点；所有延长端部必须有共同 stock 区域，仅在两两相交范围内分配材料，范围外恢复原实体，保持所有 Body/BasePath 位姿与坐标。工作域采用定向截面外包络封闭槽孔，输出保留真实截面与前序加工，避免填入配合方槽腔。修正当前 ALU001/ALU002 偏置参考造成的越界伸出，以及三根端点相差 0.312183 mm 无法斜接的问题；不平移输入。覆盖域外材料保持、无重叠、选取顺序、正负间隙、优先模式和保存重开。仅运行定向检查，不跑全量回归。
+
+**批量创建保持逐根默认 ReferenceDirection（2026-11-20）**
+
+create_bodies 不再为整批路径选共同参考向量，改由 create_body 对每条路径分别使用默认 X、平行时退到 Y。创建面板默认逐条自动处理；关闭自动选项后仍可统一手动设置，预览切回自动时恢复各根默认值，不重建 Body。当前文档 Init、Init001、Init002 已从 (1,1,1) 恢复为 X、X、Y。10 项定向检查通过，包括旋转容器下批量/单独实体一致、重复预览、手动覆盖、Undo/Redo 和批量单次 recompute；未跑全量测试。
+
+**Bosch 直接 XML 数据源与新 AlignID（2026-11-20）**
+
+vendor 直接解析本地 xml/*.xml 的全部五份 XML；去掉 catalog.json、framepro.json、section_validation.json、selection.xml、重复 STEP 和旧示例 API。AlignID 为 middle（几何外包框中心）、Center0…（原始 CenterLines 顺序）及 A/B/C…（Slots 名称与坐标，含闭槽）；同坐标但不同名称保留，不再推算模块网格。DXF 按实际孔、槽和尺寸转入 XML 坐标系，避免槽/中心与几何轴向不一致。QuickMatch 加工规则读取本地 Machining.xml。资源导入脚本只转换 DXF/复制图片，不再生成目录 JSON。仅运行本次 XML、定位/保存及相关连接件定向检查，不跑全量回归。说明：[Bosch vendor](../vendor/bosch_rexroth/README.md)。
+
+**全部 Bosch 截面定位数据固化（2026-11-20）**
+
+全部 100 条型材资产记录完成处理：98 个可用截面共 844 个定位点已写入 vendor/framepro.json 和 section_validation.json；2 个未闭合源轮廓仍禁用。记录实际 DXF 外包框、模数和 DWG/DXF 来源哈希，导入直接使用固化数据；重建导入器只保留哈希匹配的定位数据。新增 FreeCAD 构建脚本和一次事务刷新文档内全部 Bosch 型材/Init 的入口，验证坐标重算、缓存导入、链接保留及 Undo/Redo；重复构建结果一致。目录别名与源索引分离，避免重建污染别名。详见 [spike_BoschAlignment](../freecad/framelab/dev/spike_BoschAlignment/README.md)。
+
+**Bosch 截面 AlignID 与靠墙定位（2026-11-20）**
+
+定位点按实际 DXF 轴向与几何外包框生成，不使用 XML 的 xDim/yDim 作为几何坐标。规则矩形截面新增模数单元中心及其到四个外侧支撑面的投影，坐标去重；3842993696 包含整体中心、X=±10 的两个 20 单元中心，以及 X=±20 / Y=±10 的六个外边界定位点，共 9 点。采用不依赖显示三角网格的精确外包框。已有 Init 在资产 AlignmentPoints 变化时刷新原生枚举，保留有效选项。覆盖 98 个可用 Bosch 截面、靠墙无干涉、旋转与保存重开。说明：[spike_BoschAlignment](../freecad/framelab/dev/spike_BoschAlignment/README.md)。
+
+**L 侧连板、角度角码与 FEM 字段（2026-11-20）**
+
+型材选择改为 Profile 1 / Profile 2，支持任意世界方向。L 侧连板检查正反侧及四个面内方向，可在中间和角落装配；R 连接件新增角落覆盖。两安装面端口直接解刚体位姿，加入明确尺寸的 45° / 135° 外置角码示例及螺丝、槽螺母；不将 Bosch 源库的端面 45° 套件冒充外置角码。新增有量纲的截面面积、质心、面积惯性张量和正负侧弹性截面模量，图纸值独立保存；cm³ 的“弯矩”按截面模量解释。密度、线密度、单件质量及极面积惯性矩/扭转常数分开。全部 105 个可生成型材完成检查，79 个至少一项图纸/几何差异超过 5%；无已注明密度，禁止静默猜值。FEM 接口接受显式材料常数或原生材料字典，生成原生材料和随 Body Tip/世界位置更新的纯实体几何；通用 Quantity 重开时恢复量纲。详见 [spike_ExtendedMounts](../freecad/framelab/dev/spike_ExtendedMounts/README.md)，审计与回归报告见 dev/temp。
+
+**QuickMatch 归组、命名与连接件扩展（2026-11-20）**
+
+新建 Ctrl 实际归入对应 MatchGroup；分组默认采用 `ALU1_ALU2_MatchGroup01`，原生 Joints 下的自有固定约束采用 `ALU1_ALU2_Fixed001`，序号避免冲突。VendorReference 的所有新导入资产使用 `asset_id (label)`。新增 INNER GUSSETS R、3842523511 BRACKET 20/20 随件紧固套件及 13 款 QUICK CONNECTOR。完整保留源实体，快速连接件按 XML 孔规则加工；D9.8 使用型材 ModularDimension 计算 `p/2`，只移动对应套筒和螺钉，保留 O 形圈。R 系列检查两腿互换与实体干涉；所给 N6/N8 T 组合存在干涉时拒绝生成，不隐式增加无依据的加工。93 项连接件、已有装配、资产、核心及 GUI 回归通过，包括命名、旋转 Assembly、缓存、抑制、Undo 和保存恢复。采用新 schema，不迁移旧文件。
+
+实现与示例：[spike_QuickMatchConnectors](../freecad/framelab/dev/spike_QuickMatchConnectors/README.md)。
+
+**Bosch FRAMEpro 资产与 ALUAutoMount（2026-11-19）**
+
+从 `sources_bosch_framforge` 导入全部命名 XML 记录、料号和显式模型变体，保留高/低模选择、来源及 SHA-256。100 个型材 DWG 转换为 DXF；98 个通过 FreeCAD 截面验证，2 个因源轮廓未闭合禁用。导入器按选择加载 STEP，原始多实体总成不擅自抽取实体。ALUAutoMount 新增双垂直安装面的角码模式，已用 Bosch 2020、3842551596 角码和3842523135 槽螺母完成 T 型装配与端面攻丝组合；M4×8 螺丝保留明确的示例尺寸标记。左右角位置、原生 Joint、复用紧固件、实体干涉、属性抑制、保存恢复和缓存均有专项检查。
+
+资产契约、边界与复现：[spike_BoschAutoMount](../freecad/framelab/dev/spike_BoschAutoMount/README.md)。
+
+**ALUAutoMount（2026-11-19）**
+
+已实现直线垂直 T 型装配的侧连板与端面攻丝两种连接，可叠加在同一对 Body 上。QuickMatch 通过 Global Link 读取独立 Arg；Ctrl 管理原生 Joint，Hidden owner/deletion 链接隔断回路。新增、编辑共用 Task Panel，所有 controller/Arg 属性为只读 Output，修改通过 `update_alu_auto_mount`；Joint 参数修改会抑制对应装配。Shape 中真实新增安装顶点，以稳定名称维护 Joint 引用，处理抑制、拓扑变化及 Undo 后的原生 TNP 失效。示例资产明确标为开发尺寸，攻丝输出简化孔形和螺纹加工记录；未知槽腔/攻丝信息不猜测。无关或强制 touch 重算复用几何缓存。
+
+实现、API、边界及复现：[spike_ALUAutoMount](../freecad/framelab/dev/spike_ALUAutoMount/README.md)。
+
+**Body Tip 与原生 Joint 抑制**
+
+FreeCAD 1.1.4实测：Joint.Suppressed 的原生表达式可依赖各自 Body.Tip，实现单根型材回退 Init 时只抑制对应 Joint、恢复后重新参与求解。Ctrl 若保留 Joint 清单须使用无依赖的`App::PropertyLinkListHidden`；普通 LinkList 会形成`Joint → Body → QuickMatch → Ctrl → Joint`环。任意加工链可由独立 TipGate 沿 Tip.BaseFeature 回溯输出 Active，再驱动 Joint 表达式。Tip 回退不会阻止后序 QuickMatch.execute。16项检查（含1项循环负例）、求解残差、稳定重算及保存重开通过。
+测试记录：[spike_TipJoint](../freecad/framelab/dev/spike_TipJoint/README.md)
+
+**Controller、Body 附着与原生装配引用**
+
+FreeCAD 1.1.4实测：`Draw → controller → Init`（含App::Link中转）无环；controller强引用原生Joint后出现`Body → Draw → controller → Joint → Body`循环，重复重算不能稳定结束。将Joint收进controller.Group还会使其离开Assembly.Joints，solve()虽返回0但约束未生效。Joint独立归组可稳定求解，但有附着的B1在面内移动后重算可能被AttachmentOffset拉回。15项检查含4项负例，鼠标拖动尚未验证通过。
+测试记录：[spike_AssemblyController](../freecad/framelab/dev/spike_AssemblyController/README.md)
+
+增量实验：controller收纳附着到B2中心的Datum，会额外形成`B2 → B2Draw → controller → Datum → B2`循环。Joint直接引用Datum还会移动Datum，使其偏离B2中心。将Datum/Joint独立归组并把距离连接点归属B2后，`len=30/35/40`的三约束联合求解、更新及保存重开通过。新增13项检查含错误结构及不可行长度负例；原生solve()==0仍须配合几何残差检查。
+测试记录：[中心Datum与距离约束](../freecad/framelab/dev/spike_AssemblyController/DISTANCE.md)
+
+Datum改为附着B2Init后，自身引入的回路消失，但controller持有Joint的回路仍存在。当前Init=10³、接触面x=50时中心到面最短45mm，len=30无解，len=50对照可求解。外层B2位姿变化还可能不触发Datum更新。6项增量检查见[Init中心Datum](../freecad/framelab/dev/spike_AssemblyController/INIT_CENTER.md)。
+
+**原始Body的原生装配求解**
+
+FreeCAD 1.1.4实测：原生Joint直接引用同一Part内的原始Body即可求解，无需Link；两平面Distance=0允许面内滑动和绕法线旋转。GUI选面和拖拽均解析到外层Part，因此脚本能求解不代表GUI能单独拖动内部Body。将B3放到Assembly直属层级后，原生鼠标拖拽可沿贴合面移动。求解可覆盖已附着Body的Placement，但不会同步AttachmentOffset。
+测试记录：[spike_AssemblyBodies](../freecad/framelab/dev/spike_AssemblyBodies/README.md)
 
 **execute()调用链**
 
@@ -283,3 +471,19 @@ ALUAutoMountCtrl根据型材位置和连板参数计算螺丝孔位及连接方�
 **Body Position与只读Datum**
 通过PostFeature的全局位姿快照驱动Inputs下游重算；controller直接维护Group内的Datum，并恢复脚本修改及保存重开后的只读状态。FreeCAD 1.1.4实测8项通过。
 测试记录：[spike_PlacementDatum](../freecad/framelab/dev/spike_PlacementDatum/README.md)
+
+**Controller touch 共享上游 Arg**
+
+FreeCAD 1.1.4增量实测：Ctrl.execute清空两个PropertyLinkGlobal后递减Arg.count，A1/B1.execute在NoRecompute状态下重新挂接Ctrl链接。干净状态修改A1后执行A1→Ctrl→Arg→A1→B1→Ctrl，可以触发B1，但Ctrl再次递减count，Arg最终仍Touched，两个Ctrl链接均空。挂接时NoRecompute仍未阻止Ctrl变为Touched。静态图无环，方案不能稳定清空脏状态；干净状态删除A1时因Ctrl链接已空而不触发Ctrl。8组检查通过；Report view日志与手动操作入口见spike。
+测试记录：[spike_TouchArg](../freecad/framelab/dev/spike_TouchArg/README.md)
+
+**HiddenLink 反向引用**
+
+FreeCAD 1.1.4没有PropertyLinkGlobalHidden类型，实验使用PropertyLinkHidden保存Arg到A1/B1的反向引用，A1/B1仍通过PropertyLinkGlobal引用Arg。反向链接不出现在Arg.OutList中：修改A1只执行A1，修改Arg则执行Arg→A1→B1，无残留Touched。删除A1会自动清空Arg.LinkA，该属性变化触发Arg→B1。7组检查通过，含稳定空闲重算；提供Report view执行日志及手动入口。
+测试记录：[spike_HiddenLink](../freecad/framelab/dev/spike_HiddenLink/README.md)
+
+**当前设计重写与重算缓存（2026-11-19）**
+
+FreeCAD 1.1.4 实测：Body 从原生 Attachment 派生只读、Transient、Output 的 BasePath；Init 输出原始路径及 OCCT corrected Frenet 端点坐标系。AutoMiterJoint 使用原生 `PropertyLinkListHidden` 实现 DeleteListner，成员恢复时重建 Transient Links，并保存优先级顺序；曲线接缝只加工接头区域。AutoTrim 校验端点关联，拒绝内部切割及不明确情况；Boolean 模式为直线/圆弧截面棱柱和多面体构建精确凸包，其他凸包明确报 ErrorMsg。Drill、ALUAutoMount 跳过，移除旧 Body/controller 迁移。完整测试 132 项通过；无关 Sketch 修改和强制 touch 均不重复 joint solve 或 trim compute，Shape hash 不变。GUI/OCC 时间存在波动，未宣称所有操作均比旧实现更快。
+
+测试与性能记录：[当前设计验证](../freecad/framelab/dev/spike_RecomputePerformance/REWRITE.md)

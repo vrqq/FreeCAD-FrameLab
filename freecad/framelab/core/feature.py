@@ -23,7 +23,8 @@ def body_of(obj):
 def body_snapshot(obj):
     """Internal Init dependency key; external consumers use feature_key."""
     body = body_of(obj)
-    link = body.BasePath
+    from .attachment import support_path
+    link = support_path(body)
     source = link[0] if link else None
     parent = body.getParentGeoFeatureGroup()
     return (placement_key(body.getGlobalPlacement()),
@@ -86,6 +87,7 @@ class PostFeature:
     kind = "PostFeature"
     material_categories = ()
     allow_multiple_solids = False
+    reference_geometry = False
 
     def __init__(self, obj):
         self._snapshot = None
@@ -95,6 +97,9 @@ class PostFeature:
             obj.setEditorMode(prop, 1)
         obj.FeatureType = self.kind
         obj.ProcessData = "{}"
+        obj.addProperty('Part::PropertyPartShape', 'Path', 'FrameLab',
+                        'Original path in Body coordinates', 9)
+        obj.setEditorMode('Path', 2)
         obj.setEditorMode("Placement", 1)
         obj.Proxy = self
 
@@ -132,12 +137,17 @@ class PostFeature:
         if obj.ErrorMsg:
             raise UpstreamError(obj.Label + ': ' + obj.ErrorMsg)
         data = json.loads(obj.ProcessData)
-        if data.get('path_type', 'Line') != 'Line':
-            raise ValueError('AutoMiterJoint currently supports nonzero straight BasePaths')
-        if 'path_endpoints' not in data:
-            raise ValueError(obj.Label + ': recompute Init to publish BasePath endpoints')
         pose = scope_of(obj)
         return [pose.multVec(vector(p)) for p in data['path_endpoints']]
+
+    def path_frames(self, obj):
+        """Original endpoint frames in world coordinates, transported by Init."""
+        if obj.ErrorMsg:
+            raise UpstreamError(obj.Label + ': ' + obj.ErrorMsg)
+        data = json.loads(obj.ProcessData)
+        pose = scope_of(obj)
+        return [pose.multiply(App.Placement(vector(p), App.Rotation(*q)))
+                for p, q in zip(data['path_endpoints'], data['path_rotations'])]
 
     def output_key(self, obj):
         # Undo/redo or external Shape edits must not reuse an unrelated result.
@@ -173,8 +183,11 @@ class PostFeature:
             if "*" not in self.material_categories and category not in self.material_categories:
                 raise ValueError(f"{self.kind} does not support material category {category}")
             shape, data = self.compute(obj, previous)
-            obj.Shape = (solids if self.allow_multiple_solids else solid)(shape)
+            checked = (solids if self.allow_multiple_solids else solid)(shape)
+            obj.Shape = shape if self.reference_geometry else checked
             obj.ProcessData = json.dumps(data, ensure_ascii=False)
+            if previous is not None:
+                obj.Path = previous.Path
             obj.ErrorMsg = ""
             self._snapshot = self.dependency_key(obj)
         except Exception as error:
@@ -183,6 +196,7 @@ class PostFeature:
             changed = obj.ErrorMsg != message
             obj.Shape = Part.Shape()
             obj.ProcessData = "{}"
+            obj.Path = Part.Shape()
             obj.ErrorMsg = message
             if changed and not isinstance(error, UpstreamError):
                 App.Console.PrintWarning(f"FrameLab {obj.Label}: {message}\n")

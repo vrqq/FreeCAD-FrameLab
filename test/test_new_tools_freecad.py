@@ -27,6 +27,8 @@ class NewToolsTests(unittest.TestCase):
         self.doc.UndoMode = 1
 
     def tearDown(self):
+        if Gui.Control.activeDialog():
+            Gui.Control.closeDialog()
         finish_transaction(self.doc, abort=True)
         App.closeDocument(self.doc.Name)
         if self.previous and self.previous.Name in App.listDocuments():
@@ -44,7 +46,7 @@ class NewToolsTests(unittest.TestCase):
         return create_body(path, profil or rectangle_profil(self.doc, width, height), parent=parent)
 
     def pair(self, parent=None):
-        stock = self.body((0, 0, 0), (0, 0, 100), parent=parent)
+        stock = self.body((0, 0, 0), (0, 0, 50), parent=parent)
         tool = self.body((-20, 0, 50), (20, 0, 50), 20, 20, parent=parent)
         return stock, tool
 
@@ -74,31 +76,36 @@ class NewToolsTests(unittest.TestCase):
         trim.Clearance = 0
         target.MapMode = 'Deactivated'
         target.Placement.Base.z += 10
+        stock_path = stock.BasePath if 'stock' in locals() else body.BasePath
+        stock_path.Shape = Part.makeLine(App.Vector(), App.Vector(0, 0, 60))
         self.doc.recompute()
         self.check(trim, 5000)
         target.Placement.Base.x += 100
         self.doc.recompute()
-        self.check(trim, 10000)
+        self.assertIn('endpoint',trim.ErrorMsg)
+        self.assertTrue(trim.Shape.isNull())
 
     def test_boolean_keeps_both_pieces_and_signed_clearance(self):
         body, target = self.pair()
         trim = add_auto_trim(body, target, planar_cut=False)
-        for gap, volume in ((0, 8000), (2, 7600), (-2, 8400)):
+        for gap, volume in ((0, 4000), (2, 3800), (-2, 4200)):
             trim.Clearance = gap
             self.doc.recompute()
-            self.check(trim, volume, count=2)
-            self.assertEqual(len(body.Shape.Solids), 2)
+            self.check(trim, volume)
+            self.assertEqual(len(body.Shape.Solids), 1)
 
     def test_independent_transformed_parts(self):
         first = self.doc.addObject('App::Part', 'First')
         second = self.doc.addObject('App::Part', 'Second')
         placement = App.Placement(App.Vector(30, -40, 80), App.Rotation(App.Vector(1, 2, 3), 37))
         first.Placement = second.Placement = placement
-        stock = self.body((0, 0, 0), (0, 0, 100), parent=first)
+        stock = self.body((0, 0, 0), (0, 0, 50), parent=first)
         target = self.body((-20, 0, 50), (20, 0, 50), 20, 20, parent=second)
         trim = add_auto_trim(stock, target)
         self.check(trim, 4000)
         second.Placement.Base += placement.Rotation.multVec(App.Vector(0, 0, 10))
+        stock_path = stock.BasePath if 'stock' in locals() else body.BasePath
+        stock_path.Shape = Part.makeLine(App.Vector(), App.Vector(0, 0, 60))
         self.doc.recompute()
         self.check(trim, 5000)
 
@@ -118,16 +125,15 @@ class NewToolsTests(unittest.TestCase):
         self.doc.recompute()
         self.check(trim, 4000)
 
-    def test_planar_cuts_section_contact_even_when_axis_misses_target(self):
+    def test_internal_cuts_are_rejected_in_both_modes(self):
         body = self.body((0, 0, 0), (0, 0, 100))
         tool = self.body((4, -20, 50), (4, 20, 50), 2, 20)
         trim = add_auto_trim(body, tool)
-        self.check(trim, 4000)
-        self.assertLess(trim.Shape.common(tool.Shape).Volume, 1e-6)
-        trim.PlanarCut = False
-        self.doc.recompute()
-        self.assertEqual(trim.ErrorMsg, '')
-        self.assertLess(trim.Shape.Volume, 10000)
+        for planar in (True, False):
+            trim.PlanarCut = planar
+            self.doc.recompute()
+            self.assertIn('endpoint', trim.ErrorMsg)
+            self.assertTrue(trim.Shape.isNull())
         with self.assertRaises(ValueError):
             add_auto_trim(body, body)
 
@@ -152,7 +158,7 @@ class NewToolsTests(unittest.TestCase):
                 self.assertAlmostEqual(result.distToShape(target)[0], gap, places=5)
 
     def test_complex_apas_2040_target_with_one_mm_planar_gap(self):
-        stock = self.body((0, 0, 0), (100, 0, 0),
+        stock = self.body((0, 0, 0), (70, 0, 0),
                           profil=link_vendor_asset('apas/ALU_P6_2020', self.doc))
         target = self.body((70, -60, 0), (70, 60, 0),
                            profil=link_vendor_asset('apas/ALU_P6_2040', self.doc))
@@ -210,6 +216,8 @@ class NewToolsTests(unittest.TestCase):
         self.assertEqual(empty.Name, 'AutoMiterJointCtrl')
         self.assertEqual(empty.Inputs, [])
         self.assertEqual(empty.ErrorMsg, '')
+        Gui.Control.closeDialog()
+        finish_transaction(self.doc)
         bodies = [self.body((0, 0, 0), direction,
                             profil=link_vendor_asset('apas/ALU_P6_' + model, self.doc))
                   for direction, model in zip(((100, 0, 0), (0, 100, 0), (0, 0, 100)),
@@ -231,7 +239,7 @@ class NewToolsTests(unittest.TestCase):
         part = self.doc.addObject('App::Part', 'Scope')
         part.Placement = App.Placement(App.Vector(20, 30, 40), App.Rotation(App.Vector(1, 2, 3), 25))
         stock = self.body((0, 0, 0), (0, 0, 100), parent=part)
-        path = stock.BasePath[0]
+        path = stock.BasePath
         view = Gui.activeDocument().activeView()
         view.setActiveObject('part', part)
         view.setActiveObject('pdbody', stock)
@@ -290,7 +298,7 @@ class NewToolsTests(unittest.TestCase):
     def test_save_restore_line_trim_and_empty_controller(self):
         body, target = self.pair()
         trim = add_auto_trim(body, target, planar_cut=False)
-        path = body.BasePath[0]
+        path = body.BasePath
         line = create_line((path, ['Vertex1']), (path, ['Vertex2']))
         ctrl = create_auto_miter_joint_controller(self.doc)
         names = trim.Name, line.Name, ctrl.Name
@@ -299,6 +307,6 @@ class NewToolsTests(unittest.TestCase):
         App.closeDocument(self.doc.Name)
         self.doc = App.openDocument(str(filename))
         self.doc.recompute()
-        self.check(self.doc.getObject(names[0]), 8000, count=2)
-        self.assertAlmostEqual(self.doc.getObject(names[1]).Shape.Length, 100)
+        self.check(self.doc.getObject(names[0]), 4000)
+        self.assertAlmostEqual(self.doc.getObject(names[1]).Shape.Length, 50)
         self.assertEqual(self.doc.getObject(names[2]).ErrorMsg, '')

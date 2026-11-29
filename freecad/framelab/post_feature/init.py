@@ -16,15 +16,17 @@ class Init(PostFeature):
 
     def __init__(self, obj):
         super().__init__(obj)
-        for typ, name in (("LinkGlobal", "Profil"), ("String", "AlignmentId"),
-                          ("Vector", "Offset"), ("Angle", "Angle"),
+        for typ, name in (("LinkGlobal", "Profil"), ("Enumeration", "AlignID"),
+                          ("VectorDistance", "XYOffset"), ("Angle", "Angle"),
                           ("Vector", "ReferenceDirection")):
             obj.addProperty("App::Property" + typ, name, "Init")
-        obj.AlignmentId = "center"
+        obj.AlignID = ["center"]
         obj.ReferenceDirection = App.Vector(1, 0, 0)
 
     def compute(self, obj, previous):
         body = body_of(obj)
+        from ..core.attachment import support_path
+        body.BasePath = support_path(body)[0]
         edge = path_edge(body)
         container = getattr(parent_of(body), 'Name', None)
         before = json.loads(obj.ProcessData)
@@ -33,41 +35,53 @@ class Init(PostFeature):
             # Persist the old reference direction, independent of either parent.
             obj.ReferenceDirection = scope_of(body).Rotation.inverted().multVec(
                 vector(before['reference_direction_world']))
-        inverse = None
-        if 'BasePathReference' in body.PropertiesList:
-            from ..core.attachment import attachment_frame
-            inverse = attachment_frame(body).inverse()
+        from ..core.attachment import attachment_frame
+        inverse = attachment_frame(body).inverse()
         frame, length = edge_frame(edge, obj.ReferenceDirection)
-        if inverse is not None:
-            frame = inverse.multiply(frame)
-            edge.Placement = inverse.multiply(edge.Placement)
+        frame = inverse.multiply(frame)
+        edge.Placement = inverse.multiply(edge.Placement)
         face = section_face(obj.Profil.Shape)
         points = json.loads(obj.Profil.AlignmentPoints)
-        if obj.AlignmentId not in points:
-            raise ValueError("Unknown AlignmentId: " + obj.AlignmentId)
-        offset = App.Vector(obj.Offset.x, obj.Offset.y, 0)
-        face.translate(offset - vector(points[obj.AlignmentId]))
+        self.sync_alignment_ids(obj, points)
+        if obj.AlignID not in points:
+            raise ValueError("Unknown AlignID: " + obj.AlignID)
+        offset = App.Vector(obj.XYOffset.x, obj.XYOffset.y, 0)
+        face.translate(offset - vector(points[obj.AlignID]))
         face.rotate(App.Vector(), App.Vector(0, 0, 1), obj.Angle.Value)
         face.Placement = frame.multiply(face.Placement)
         tangent = frame.Rotation.multVec(App.Vector(0, 0, 1))
         straight = isinstance(edge.Curve, Part.Line)
-        shape = face.extrude(tangent * length) if straight else sweep_section(face, edge)
+        if straight:
+            shape, end_rotation = face.extrude(tangent * length), frame.Rotation
+        else:
+            shape, end_rotation = sweep_section(face, edge, frame.Rotation)
+        obj.Path = edge
         data = {"material_category": obj.Profil.MaterialCategory,
                 "profil": obj.Profil.AssetId, "profil_version": obj.Profil.AssetVersion,
-                "slots": json.loads(obj.Profil.Slots), "alignment_id": obj.AlignmentId,
+                "slots": json.loads(obj.Profil.Slots), "alignment_id": obj.AlignID,
                 "offset": xyz(offset), "angle": obj.Angle.Value,
                 "frame_origin": xyz(frame.Base), "frame_rotation": list(frame.Rotation.Q),
                 "start": 0.0, "end": length, "operations": [],
                 "path_type": "Line" if straight else "Curve",
+                "path_length": length,
+                "path_rotations": [list(frame.Rotation.Q), list(end_rotation.Q)],
                 "reference_container": container,
                 "reference_direction_world": xyz(scope_of(body).Rotation.multVec(obj.ReferenceDirection)),
                 "path_endpoints": [xyz(edge.valueAt(p)) for p in
                                    (edge.FirstParameter, edge.LastParameter)]}
         return shape, data
 
-    def onDocumentRestored(self, obj):
-        body_of(obj).setEditorMode('BasePath', 2)
-        super().onDocumentRestored(obj)
+    def onChanged(self, obj, prop):
+        if prop == 'Profil':
+            self.sync_alignment_ids(obj, json.loads(obj.Profil.AlignmentPoints) if obj.Profil else {'center': [0, 0, 0]})
+
+    @staticmethod
+    def sync_alignment_ids(obj, points):
+        names = list(points)
+        if obj.getEnumerationsOfProperty("AlignID") != names:
+            current = str(obj.AlignID)
+            obj.AlignID = names
+            obj.AlignID = current if current in points else names[0]
 
     def parameters(self, obj):
         profil = obj.Profil
@@ -75,12 +89,10 @@ class Init(PostFeature):
             profil.Name, profil.Shape.hashCode(), profil.ErrorMsg, profil.MaterialCategory,
             profil.AssetId, profil.AssetVersion, profil.AlignmentPoints, profil.Slots)
         body = body_of(obj)
-        attachment = None
-        if 'BasePathReference' in body.PropertiesList:
-            from ..core.feature import placement_key
-            attachment = (str(body.MapMode), body.MapReversed, body.MapPathParameter,
-                          placement_key(body.AttachmentOffset),
-                          tuple((o.Name, tuple(names)) for o, names in body.AttachmentSupport),
-                          getattr(body.BasePathReference, 'Name', None))
-        return (body_snapshot(obj), section, obj.AlignmentId, tuple(obj.Offset), obj.Angle.Value,
+        from ..core.feature import placement_key
+        attachment = (str(body.MapMode), body.MapReversed, body.MapPathParameter,
+                      placement_key(body.AttachmentOffset),
+                      tuple((o.Name, tuple(names)) for o, names in body.AttachmentSupport),
+                      getattr(body.BasePath, 'Name', None))
+        return (body_snapshot(obj), section, obj.AlignID, tuple(obj.XYOffset), obj.Angle.Value,
                 tuple(obj.ReferenceDirection), attachment)

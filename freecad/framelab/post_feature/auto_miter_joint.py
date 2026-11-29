@@ -1,36 +1,12 @@
-"""Multi-member, spatial end joints; all construction is in world millimetres.
+"""Coherent spatial miters, machined only in shared extended end stock.
 
-Equal uses the angular Voronoi half-spaces (t_i - t_j).(x - J) >= 0.
-The directions point INTO the members, irrespective of Start/End orientation.
-There is no projection onto an assumed common plane.
-
-Priority is a butt/miter combination. Build a finite assembly envelope from the
-zero-clearance Equal cuts of the members' rectangular stock envelopes. Within
-that envelope the first tier claims all available stock; members of one tier
-miter equally, and later tiers divide the remainder. The tiers are [all],
-[first, rest], or [first two, rest]. "First" means Inputs[0] in Python.
-Rectangular envelopes deliberately exclude neither bores nor T-slots: mating
-members must not grow fingers into another extrusion's internal voids. They
-are aligned with the section rotation, not a world-axis bounding box. Actual
-output material always comes from the input solid and its extruded end cap.
-
-Clearance moves each shared boundary toward its owner by Clearance/2. Equal
-uses exact plane translations. Priority cells use plane offsets of convex pieces
-of their neighbours for positive clearance, and grow their own territory for
-negative clearance. Exterior assembly boundaries and remote ends stay fixed.
-An offset plane outside the available stock does not create material sideways;
-stock is extended along its path tangent only, including for negative clearance.
-Clearance is a normal seam-plane allowance, not a global closest-distance
-constraint between exposed edges of unequal sections.
-Decomposing the planar cells avoids the high-valence vertex limitations of
-OCCT BRepOffsetAPI_MakeOffsetShape. Keep the unique solid connected to the
-original remote end; detached joint offcuts are discarded. Ambiguous remote
-end connectivity is an error.
-
-The current FrameLab stock pipeline supports straight BasePaths. Reject other
-path types explicitly rather than treating a curved member as a straight prism.
-The controller only links predecessor features; it never links output Bodies
-or writes another object's Shape. Cached world shapes are regenerated on load.
+Section-wall projections determine pair planes rather than reference paths.
+A shared plane arrangement resolves triple conflicts without holes or overlaps.
+Lower priority tiers receive the regularized remainder.
+Slots/bores stay in the material, but are closed in the machining envelope.
+No input placement changes. Cutting is confined to shared stock; disconnected
+offcuts are discarded, retaining exactly one remote-connected solid per member.
+See core.miter_partition and dev/spike_miter_partition for derivation/limits.
 """
 
 from dataclasses import dataclass
@@ -41,8 +17,10 @@ import FreeCAD as App
 import Part
 
 from ..core.feature import PostFeature, UpstreamError, body_of, feature_key
-from ..core.geometry import TOLERANCE, extend_end, solid, xyz, placed
+from ..core.geometry import TOLERANCE, extend_end, solid, xyz, placed, plane_tool
 from ..core.transaction import transaction
+from ..core.context import parent_of, scope_of
+from ..core.miter_partition import pair_plane, partition
 
 MODES = ("Equal", "FirstPriority", "FirstTwoPriority")
 
@@ -55,6 +33,9 @@ class Member:
     frame: object
     bounds: object
     cap_bounds: object
+    remote: object
+    caps: list
+    curved: bool
 
 
 def _validate_inputs(inputs):
@@ -74,36 +55,51 @@ def _common_point(inputs, tolerance):
     for candidate in ends[0]:
         if all(sum((p - candidate).Length <= tolerance for p in pair) == 1 for pair in ends):
             candidates.append(candidate)
-    if len(candidates) != 1:
+    if len(candidates) > 1:
         raise ValueError("Specify one unambiguous common BasePath endpoint")
-    return candidates[0]
+    if candidates:
+        return candidates[0]
+    # Offset reference lines need not coincide. Choose the local endpoint
+    # cluster; the stock-overlap solve below decides whether a joint exists.
+    return min(ends[0], key=lambda p: sum(min((q-p).Length**2 for q in pair) for pair in ends[1:]))
 
 
-def _member(feature, joint, tolerance):
+def _member(feature, joint, tolerance, auto_ends=False):
     if getattr(feature, "ErrorMsg", ""):
         raise UpstreamError(feature.Label + ": " + feature.ErrorMsg)
     body = body_of(feature)
-    ends = feature.Proxy.path_endpoints(feature)
-    matches = [i for i, p in enumerate(ends) if (p - joint).Length <= tolerance]
+    frames = feature.Proxy.path_frames(feature)
+    ends = [frame.Base for frame in frames]
+    matches = ([min(range(2), key=lambda i: (ends[i]-joint).Length)] if auto_ends else
+               [i for i, p in enumerate(ends) if (p - joint).Length <= tolerance])
     if len(matches) != 1:
         raise ValueError(feature.Label + ": exactly one endpoint must meet JointPoint")
     end = matches[0]
-    tangent = ends[1 - end] - ends[end]
-    tangent.normalize()
+    curved = json.loads(feature.ProcessData)['path_type'] != 'Line'
+    tangent = (frames[end].Rotation.multVec(App.Vector(0, 0, 1)) * (1 if end == 0 else -1)
+               if curved else (ends[1-end]-ends[end]).normalize())
     shape = placed(solid(feature.Shape), body.getGlobalPlacement())
-    data = json.loads(feature.ProcessData)
-    rotation = body.getGlobalPlacement().Rotation.multiply(App.Rotation(*data["frame_rotation"]))
-    x = rotation.multVec(App.Rotation(App.Vector(0, 0, 1), data.get("angle", 0)).multVec(App.Vector(1, 0, 0)))
-    x -= tangent * x.dot(tangent)
-    x.normalize()
-    frame = App.Placement(joint, App.Rotation(x, tangent.cross(x), tangent, "ZXY"))
+    rotation = frames[end].Rotation
+    x = rotation.multVec(App.Vector(1, 0, 0))
+    frame = App.Placement(ends[end], App.Rotation(x, tangent.cross(x), tangent, "ZXY"))
     local = placed(shape, frame.inverse())
     caps = [f for f in local.Faces if isinstance(f.Surface, Part.Plane)
-            and f.normalAt(0, 0).z < -TOLERANCE]
+            and f.normalAt(0, 0).z < -TOLERANCE
+            and (frame.multVec(f.CenterOfMass) - ends[end]).Length
+                < (frame.multVec(f.CenterOfMass) - ends[1 - end]).Length]
     if not caps:
         raise ValueError(feature.Label + ": no planar end cap to extend")
+    remote = [f for f in shape.Faces if isinstance(f.Surface, Part.Plane)
+              and f.normalAt(0, 0).dot(frames[1 - end].Rotation.multVec(App.Vector(0, 0, 1)))
+                  * (1 if end == 0 else -1) > TOLERANCE
+              and (f.CenterOfMass - ends[1 - end]).Length < (f.CenterOfMass - ends[end]).Length]
+    if not remote:
+        raise ValueError(feature.Label + ': cannot identify the remote end')
     return Member(shape, tangent, "Start" if end == 0 else "End", frame,
-                  local.optimalBoundingBox(False), Part.makeCompound(caps).optimalBoundingBox(False))
+                  local.optimalBoundingBox(False), Part.makeCompound(caps).optimalBoundingBox(False),
+                  Part.makeCompound(remote),
+                  [placed(f, frame) for f in caps],
+                  curved)
 
 
 def _intersection(a, b, tolerance):
@@ -111,6 +107,7 @@ def _intersection(a, b, tolerance):
 
 
 def _union(shapes, tolerance):
+    shapes = [s for s in shapes if not s.isNull() and s.Solids]
     if not shapes:
         return Part.Shape()
     return shapes[0].fuse(tuple(shapes[1:]), tolerance).removeSplitter() if len(shapes) > 1 else shapes[0].copy()
@@ -121,21 +118,7 @@ def _cut(shape, tools, tolerance):
 
 
 def _half_space(shape, origin, inward, tolerance):
-    radius = (shape.BoundBox.Center - origin).Length + shape.BoundBox.DiagonalLength + 1
-    box = Part.makeBox(2 * radius, 2 * radius, 2 * radius, App.Vector(-radius, -radius, 0))
-    box.Placement = App.Placement(origin, App.Rotation(App.Vector(0, 0, 1), inward))
-    return _intersection(shape, box, tolerance)
-
-
-def _equal_cell(shape, index, peers, members, joint, clearance, tolerance):
-    for other in peers:
-        if other != index:
-            normal = members[index].tangent - members[other].tangent
-            normal.normalize()
-            shape = _half_space(shape, joint + normal * (clearance / 2), normal, tolerance)
-            if not shape.Solids:
-                raise ValueError("The joint consumes an entire member")
-    return shape
+    return _intersection(shape, plane_tool(shape, origin, inward), tolerance)
 
 
 def _convex_parts(shape, tolerance, depth=0):
@@ -188,16 +171,7 @@ def _offset(shape, distance, tolerance):
 
 def _keep_remote_end(shape, member, tolerance):
     """Discard joint offcuts, retaining exactly one remote-end-connected solid."""
-    far_faces = []
-    inverse = member.frame.inverse()
-    for face in member.shape.Faces:
-        if face.normalAt(0, 0).dot(member.tangent) > TOLERANCE:
-            local = placed(face, inverse)
-            if abs(local.optimalBoundingBox(False).ZMax - member.bounds.ZMax) <= 10 * tolerance:
-                far_faces.append(face)
-    if not far_faces:
-        raise ValueError("Cannot identify the member's remote end")
-    remote = Part.makeCompound(far_faces)
+    remote = member.remote
     candidates = []
     for piece in shape.Solids:
         if _intersection(piece, remote, tolerance).Area > tolerance ** 2:
@@ -207,7 +181,42 @@ def _keep_remote_end(shape, member, tolerance):
     return solid(candidates[0])
 
 
-def solve_joint(inputs, joint_point, *, joint_mode="Equal", tolerance=1e-6, clearance=0):
+def _prepare_joint(inputs, joint_point, tolerance, clearance, auto_ends, cache):
+    key = (inputs[0].Document.Name, tuple(feature_key(f) for f in inputs),
+           tuple(xyz(joint_point)), tolerance, abs(clearance), auto_ends)
+    if cache is not None and cache.get('key') == key:
+        return cache['stock']
+    members = [_member(f, joint_point, tolerance, auto_ends) for f in inputs]
+    angles = [a.tangent.getAngle(b.tangent) for i, a in enumerate(members) for b in members[i + 1:]]
+    if any(angle <= math.radians(1) for angle in angles):
+        raise ValueError("Inward tangents must differ by more than 1 degree")
+    seam_point = sum((m.frame.Base for m in members), App.Vector())/len(members)
+    radius = max(math.hypot(x, y) for m in members
+                 for x in (m.cap_bounds.XMin, m.cap_bounds.XMax)
+                 for y in (m.cap_bounds.YMin, m.cap_bounds.YMax))
+    reach = ((2 * radius + abs(clearance) + 10 * tolerance) / math.sin(min(angles) / 2)
+             + (seam_point-joint_point).Length)
+    extended = [extend_end(m.shape, -m.tangent, reach + max(0, m.cap_bounds.ZMax), m.caps) for m in members]
+    # Curves can leave a tangent's bisector territory farther down the path.
+    # Machine only the bounded joint region and preserve all remote stock.
+    zone = None
+    if any(m.curved for m in members):
+        zone = Part.makeBox(2*reach, 2*reach, 2*reach, joint_point-App.Vector(reach, reach, reach))
+        extended = [_intersection(s, zone, tolerance) for s in extended]
+    envelopes = []
+    for m in members:
+        b = m.cap_bounds
+        envelope = placed(Part.makeBox(b.XLength, b.YLength, m.bounds.ZMax+reach,
+            App.Vector(b.XMin, b.YMin, -reach)), m.frame)
+        envelopes.append(_intersection(envelope, zone, tolerance) if zone is not None else envelope)
+    stock = members, seam_point, extended, envelopes
+    if cache is not None:
+        cache.clear()
+        cache.update(key=key, stock=stock)
+    return stock
+
+
+def solve_joint(inputs, joint_point, *, joint_mode="Equal", tolerance=1e-6, clearance=0, auto_ends=False, _cache=None):
     """Return (world solids, operation records), without modifying a document.
 
     joint_point is explicitly in world coordinates. Tolerance is also supplied
@@ -224,75 +233,98 @@ def solve_joint(inputs, joint_point, *, joint_mode="Equal", tolerance=1e-6, clea
         raise ValueError("JointPoint and Clearance must be finite")
     if 0 < abs(clearance) <= 2 * tolerance:
         raise ValueError("Nonzero Clearance must exceed twice Tolerance")
-    members = [_member(f, joint_point, tolerance) for f in inputs]
-    angles = [a.tangent.getAngle(b.tangent) for i, a in enumerate(members) for b in members[i + 1:]]
-    if any(not 10 + 1e-9 < math.degrees(angle) < 170 - 1e-9 for angle in angles):
-        raise ValueError("Every pair of inward tangents must satisfy 10 < angle < 170 degrees")
-    radius = max(math.hypot(x, y) for m in members
-                 for x in (m.cap_bounds.XMin, m.cap_bounds.XMax)
-                 for y in (m.cap_bounds.YMin, m.cap_bounds.YMax))
-    reach = (2 * radius + abs(clearance) + 10 * tolerance) / math.sin(min(angles) / 2)
-    extended = [extend_end(m.shape, -m.tangent, reach + max(0, m.cap_bounds.ZMax)) for m in members]
+    members, seam_point, extended, envelopes = _prepare_joint(
+        inputs, joint_point, tolerance, clearance, auto_ends, _cache)
     indices = list(range(len(members)))
-    if joint_mode == "Equal" or (joint_mode == "FirstTwoPriority" and len(members) == 2):
-        results = [_equal_cell(s, i, indices, members, joint_point, clearance, tolerance)
-                   for i, s in enumerate(extended)]
+    count = 1 if joint_mode == "FirstPriority" else 2
+    tiers = [indices] if joint_mode == "Equal" else [indices[:count], indices[count:]]
+    tiers = [tier for tier in tiers if tier]
+    planes, seams = {}, [[] for _ in members]
+    for tier in tiers:
+        for offset, i in enumerate(tier):
+            for j in tier[offset+1:]:
+                point, normal = pair_plane(members[i], members[j])
+                planes[i, j], planes[j, i] = (point, normal), (point, -normal)
+                for a, b in ((i, j), (j, i)):
+                    seams[a].append(dict(peer=inputs[b].Name, point=xyz(point), inward=xyz(planes[a, b][1])))
+    shared, allocated, conflicts, repairs, discarded = partition(envelopes, planes, tiers, tolerance,
+                                                     [f.Name for f in inputs], members)
+    shared = _union(shared, tolerance)
+    cells = [_union(pieces, tolerance) for pieces in allocated]
+    if any(cell.isNull() for cell in cells):
+        raise ValueError('The joint leaves no shared stock for one of its members')
+    if clearance > 0:
+        offsets = [_offset(cell, clearance/2, tolerance) for cell in cells]
+        territories = [_cut(cell, [offsets[j] for j in indices if j != i], tolerance) for i, cell in enumerate(cells)]
+    elif clearance < 0:
+        territories = [_intersection(_offset(cell, -clearance/2, tolerance), envelopes[i], tolerance)
+                       for i, cell in enumerate(cells)]
     else:
-        envelopes = []
-        for m in members:
-            b = m.bounds
-            envelope = Part.makeBox(b.XLength, b.YLength, b.ZMax + reach,
-                                    App.Vector(b.XMin, b.YMin, -reach))
-            envelopes.append(placed(envelope, m.frame))
-        equal = [_equal_cell(s, i, indices, members, joint_point, 0, tolerance)
-                 for i, s in enumerate(envelopes)]
-        assembly = _union(equal, tolerance)
-        count = 1 if joint_mode == "FirstPriority" else 2
-        tiers = (indices[:count], indices[count:])
-        cells, occupied = [None] * len(inputs), []
-        for tier in tiers:
-            remaining = _cut(assembly, occupied, tolerance)
-            for i in tier:
-                candidate = _intersection(envelopes[i], remaining, tolerance)
-                cells[i] = _equal_cell(candidate, i, tier, members, joint_point, 0, tolerance)
-                if not cells[i].Solids:
-                    raise ValueError("Priority leaves no space for " + inputs[i].Label)
-            occupied.extend(cells[i] for i in tier)
-        if clearance > 0:
-            offsets = [_offset(cell, clearance / 2, tolerance) for cell in cells]
-            territories = [_cut(cell, [offsets[j] for j in indices if j != i], tolerance)
-                           for i, cell in enumerate(cells)]
-        elif clearance < 0:
-            territories = [_intersection(_offset(cell, -clearance / 2, tolerance), assembly, tolerance)
-                           for cell in cells]
-        else:
-            territories = cells
-        results = [_intersection(s, cell, tolerance) for s, cell in zip(extended, territories)]
-    results = [_keep_remote_end(s, m, tolerance) for s, m in zip(results, members)]
+        territories = cells
+    outside = _cache.get('outside') if _cache is not None else None
+    if outside is None:
+        outside = [_cut(m.shape, [shared], tolerance) for m in members]
+        if _cache is not None:
+            _cache['outside'] = outside
+    results = [_union([original,
+                       _intersection(s, _intersection(cell, shared, tolerance), tolerance)], tolerance)
+               for s, cell, original in zip(extended, territories, outside)]
+    kept = [_keep_remote_end(s, m, tolerance) for s, m in zip(results, members)]
     records = [{"type": "AutoMiterJoint", "joint_mode": joint_mode, "side": m.side,
-                "joint_point": xyz(joint_point), "inward_tangent": xyz(m.tangent),
+                "method": "plane_arrangement", "joint_point": xyz(joint_point), "inward_tangent": xyz(m.tangent),
                 "clearance": clearance, "tolerance": tolerance,
-                "inputs": [f.Name for f in inputs]} for m in members]
-    return results, records
+                "seams": seams[i], "cyclic_cells": conflicts, "connectivity_repairs": repairs,
+                "discarded_extension_volume": discarded,
+                "offcut_volume": max(0., results[i].Volume-kept[i].Volume),
+                "inputs": [f.Name for f in inputs]} for i, m in enumerate(members)]
+    return kept, records
 
 
 class AutoMiterJointCtrl:
     def __init__(self, obj):
         self._snapshot, self._results, self._records = None, None, None
+        self._stock_cache = {}
         for typ, name in (("LinkListGlobal", "Inputs"), ("Vector", "JointPoint"),
                           ("Float", "Tolerance"), ("Distance", "Clearance"),
                           ("Enumeration", "JointMode"), ("String", "ErrorMsg"),
                           ("Integer", "Generation")):
-            obj.addProperty("App::Property" + typ, name, "AutoMiterJoint")
+            obj.addProperty("App::Property" + typ, name, "AutoMiterJoint", "",
+                            11 if name == "Inputs" else 0)
         obj.Tolerance = 1e-6
         obj.JointMode = list(MODES)
         for name in ("ErrorMsg", "Generation"):
             obj.setEditorMode(name, 1)
+        obj.addProperty('App::PropertyLinkListHidden', 'DeleteListner', 'AutoMiterJoint', '', 11)
+        obj.addProperty('App::PropertyBool', 'AutoJointPoint', 'AutoMiterJoint')
+        obj.addProperty('App::PropertyStringList', 'MemberOrder', 'AutoMiterJoint')
+        obj.setEditorMode('MemberOrder', 2)
+        obj.AutoJointPoint = True
+        self._point_mode(obj)
         obj.Proxy = self
+        if App.GuiUp:
+            from ..gui.view_provider import ControllerViewProvider
+            ControllerViewProvider(obj.ViewObject)
+
+    def _point_mode(self, obj):
+        obj.setPropertyStatus('JointPoint', ['ReadOnly', 'Transient', 'Output'] if obj.AutoJointPoint
+                              else ['-ReadOnly', '-Transient', '-Output'])
+
+    def onChanged(self, obj, prop):
+        if prop == 'AutoJointPoint':
+            self._point_mode(obj)
+        if App.GuiUp and (prop in ('AutoJointPoint', 'MemberOrder', 'Tolerance', 'Clearance', 'JointMode')
+                          or (prop == 'JointPoint' and not obj.AutoJointPoint)):
+            # The native property editor dirties dependencies after this
+            # callback. Recompute once on the next GUI event, after that work,
+            # and ignore controller outputs written during execute().
+            from ..gui.recompute import schedule_recompute
+            schedule_recompute(obj.Document)
 
     def snapshot(self, obj):
         return (tuple(feature_key(f) for f in obj.Inputs), tuple(xyz(obj.JointPoint)),
-                obj.Tolerance, obj.Clearance.Value, str(obj.JointMode))
+                obj.Tolerance, obj.Clearance.Value, str(obj.JointMode),
+                obj.AutoJointPoint, tuple(f.Name for f in obj.DeleteListner),
+                tuple(scope_of(obj).toMatrix().A), tuple(obj.MemberOrder))
 
     def mustExecute(self, obj):
         try:
@@ -301,6 +333,7 @@ class AutoMiterJointCtrl:
             return True
 
     def execute(self, obj):
+        sync_inputs(obj)
         # Native dependency touching can call execute even when mustExecute is
         # false (e.g. another edge was drawn in a shared Sketch).
         try:
@@ -311,8 +344,14 @@ class AutoMiterJointCtrl:
             pass
         self._results, self._records = None, None
         try:
-            results, records = (solve_joint(obj.Inputs, obj.JointPoint, joint_mode=str(obj.JointMode),
-                                            tolerance=obj.Tolerance, clearance=obj.Clearance.Value)
+            if obj.Inputs and obj.AutoJointPoint:
+                _validate_inputs(obj.Inputs)
+                point = _common_point(obj.Inputs, obj.Tolerance)
+                point = scope_of(obj).inverse().multVec(point)
+                if obj.JointPoint != point:
+                    obj.JointPoint = point
+            results, records = (solve_joint(obj.Inputs, scope_of(obj).multVec(obj.JointPoint), joint_mode=str(obj.JointMode),
+                                            tolerance=obj.Tolerance, clearance=obj.Clearance.Value, auto_ends=obj.AutoJointPoint, _cache=self._stock_cache)
                                 if obj.Inputs else ([], []))
             self._results = {f.Name: shape for f, shape in zip(obj.Inputs, results)}
             self._records = {f.Name: data for f, data in zip(obj.Inputs, records)}
@@ -329,6 +368,7 @@ class AutoMiterJointCtrl:
         obj.Generation += 1  # Publish failures as well as geometry changes downstream.
 
     def onDocumentRestored(self, obj):
+        self._point_mode(obj)
         self.loads(None)
 
     def dumps(self):
@@ -336,6 +376,16 @@ class AutoMiterJointCtrl:
 
     def loads(self, state):
         self._snapshot, self._results, self._records = None, None, None
+        self._stock_cache = {}
+
+
+def sync_inputs(ctrl):
+    members = [f for f in ctrl.DeleteListner if f.Controller == ctrl]
+    order = ctrl.MemberOrder
+    members.sort(key=lambda f: order.index(f.Name) if f.Name in order else len(order))
+    inputs = [f.BaseFeature for f in members if f.BaseFeature is not None]
+    if ctrl.Inputs != inputs:
+        ctrl.Inputs = inputs
 
 
 class AutoMiterJoint(PostFeature):
@@ -345,6 +395,27 @@ class AutoMiterJoint(PostFeature):
     def __init__(self, obj):
         super().__init__(obj)
         obj.addProperty("App::PropertyLinkGlobal", "Controller", "AutoMiterJoint")
+
+    def onChanged(self, obj, prop):
+        if prop not in ('BaseFeature', 'Controller'):
+            return
+        ctrl = getattr(obj, 'Controller', None)
+        old = getattr(self, '_controller', None)
+        self._controller = ctrl
+        if old is not None and old != ctrl and old.Document:
+            old.DeleteListner = [f for f in old.DeleteListner if f != obj]
+            sync_inputs(old)
+        if ctrl is not None and isinstance(ctrl.Proxy, AutoMiterJointCtrl):
+            if obj.Name not in ctrl.MemberOrder:
+                ctrl.MemberOrder = ctrl.MemberOrder + [obj.Name]
+            if obj not in ctrl.DeleteListner:
+                ctrl.DeleteListner = ctrl.DeleteListner + [obj]
+            sync_inputs(ctrl)
+
+    def onDocumentRestored(self, obj):
+        super().onDocumentRestored(obj)
+        self._controller = obj.Controller
+        self.onChanged(obj, 'Controller')
 
     def compute(self, obj, previous):
         ctrl = obj.Controller
@@ -384,15 +455,36 @@ def create_auto_miter_joint_controller(doc):
     return ctrl
 
 
+def append_members(ctrl, inputs):
+    """Append native members; the caller owns transaction and recompute."""
+    from ..core.api import _check_cycles, _show_tip, _view
+    _validate_inputs(inputs)
+    if ctrl.DeleteListner:
+        raise ValueError('This controller already has members')
+    if any(f.Document != ctrl.Document or body_of(f).Tip != f for f in inputs):
+        raise ValueError('Choose current Body tips in the controller document')
+    if any(ctrl in f.OutListRecursive for f in inputs):
+        raise ValueError('A joint input cannot depend on its controller')
+    for previous in inputs:
+        body = body_of(previous)
+        obj = body.newObject("PartDesign::FeaturePython", "AutoMiterJoint")
+        AutoMiterJoint(obj)
+        obj.BaseFeature, obj.Controller = previous, ctrl
+        _view(obj)
+        body.Tip = obj
+        _check_cycles(body)
+        _show_tip(body)
+
+
 def add_auto_miter_joint(inputs, *, joint_point=None, joint_mode="Equal", tolerance=1e-6, clearance=0):
     """Append one joint step per input Body, returning the shared controller.
 
-    Inputs are fixed links to the CURRENT tips, never Bodies. JointPoint is a
-    world coordinate; omit it only when exactly one common endpoint exists.
+    Inputs are fixed links to the CURRENT tips, never Bodies. An omitted
+    joint_point tracks the local end cluster and validates intersecting end
+    stock. An explicit world coordinate requires matching endpoints, disables
+    AutoJointPoint and remains fixed.
     The complete creation is one undoable transaction. No GUI is required.
     """
-    from ..core.api import _check_cycles, _show_tip, _view
-
     inputs = [item.Tip if getattr(item, "FrameLabBody", False) else item for item in inputs]
     _validate_inputs(inputs)
     if any(body_of(f).Tip != f for f in inputs):
@@ -402,19 +494,15 @@ def add_auto_miter_joint(inputs, *, joint_point=None, joint_mode="Equal", tolera
     with transaction(doc, "Add AutoMiterJoint"):
         ctrl = doc.addObject("App::FeaturePython", "AutoMiterJointCtrl")
         AutoMiterJointCtrl(ctrl)
+        ctrl.AutoJointPoint = joint_point is None
         if joint_mode not in MODES:
             raise ValueError("Unknown JointMode: " + str(joint_mode))
-        ctrl.Inputs, ctrl.JointPoint = inputs, point
+        parents = {parent_of(body_of(f)) for f in inputs}
+        if len(parents) == 1 and next(iter(parents)) is not None:
+            next(iter(parents)).addObject(ctrl)
+        ctrl.JointPoint = scope_of(ctrl).inverse().multVec(point)
         ctrl.JointMode, ctrl.Tolerance, ctrl.Clearance = joint_mode, tolerance, clearance
-        for previous in inputs:
-            body = body_of(previous)
-            obj = body.newObject("PartDesign::FeaturePython", "AutoMiterJoint")
-            AutoMiterJoint(obj)
-            obj.BaseFeature, obj.Controller = previous, ctrl
-            _view(obj)
-            body.Tip = obj
-            _check_cycles(body)
-            _show_tip(body)
+        append_members(ctrl, inputs)
         doc.recompute()
         if ctrl.ErrorMsg:
             raise ValueError(ctrl.ErrorMsg)

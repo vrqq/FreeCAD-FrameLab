@@ -3,11 +3,10 @@ import unittest
 from pathlib import Path
 
 import FreeCAD as App
-import FreeCADGui as Gui
 import Part
 
-from freecad.framelab.core import (create_body, rectangle_profil, add_miter, add_auto_trim,
-                                  add_auto_miter_joint, attach_bodies)
+from freecad.framelab.core import (create_body, rectangle_profil, add_auto_trim,
+                                  add_auto_miter_joint)
 from freecad.framelab.core.transaction import finish_transaction
 
 
@@ -30,12 +29,12 @@ class AttachmentTests(unittest.TestCase):
         if self.previous:
             App.setActiveDocument(self.previous.Name)
 
-    def body(self, start, end, *, source_parent=None, parent=None, attach=True):
+    def body(self, start, end, *, source_parent=None, parent=None):
         path = self.doc.addObject('Part::Feature', 'Path')
         path.Shape = Part.makeLine(App.Vector(*start), App.Vector(*end))
         if source_parent:
             source_parent.addObject(path)
-        return create_body(path, self.profil, parent=parent, attach=attach)
+        return create_body(path, self.profil, parent=parent)
 
     def same(self, first, second):
         self.assertTrue(first.isValid() and second.isValid())
@@ -50,7 +49,7 @@ class AttachmentTests(unittest.TestCase):
         self.assertAlmostEqual(body.Tip.Shape.BoundBox.ZMin,0)
         self.assertAlmostEqual(body.Tip.Shape.BoundBox.ZMax,100)
         self.assertLess((world(body).CenterOfMass-App.Vector(20,30,90)).Length,1e-6)
-        body.BasePath[0].Shape=Part.makeLine(App.Vector(40,50,60),App.Vector(40,170,60))
+        body.BasePath.Shape=Part.makeLine(App.Vector(40,50,60),App.Vector(40,170,60))
         self.doc.recompute()
         self.assertLess((body.Placement.Base-App.Vector(40,50,60)).Length,1e-6)
         self.assertLess((world(body).CenterOfMass-App.Vector(40,110,60)).Length,1e-6)
@@ -87,26 +86,11 @@ class AttachmentTests(unittest.TestCase):
         check()
         path=self.doc.addObject('Part::Feature','NewPath')
         path.Shape=Part.makeLine(App.Vector(80,90,100),App.Vector(80,90,130))
-        body.BasePath=(path,[''])
+        body.AttachmentSupport=[(path,[''])]
         self.doc.recompute()
         self.assertLess((world(body).CenterOfMass-App.Vector(80,90,115)).Length,1e-6)
         for obj in (first,second,body,body.Tip,body.BasePathReference):obj.OutListRecursive
 
-    def test_legacy_migration_keeps_miter_world_shape_and_undo(self):
-        body=self.body((20,30,40),(20,30,140),attach=False)
-        body.Placement=App.Placement(App.Vector(7,8,9),App.Rotation(App.Vector(1,2,3),15))
-        add_miter(body,extension=5,plane_normal=App.Vector(1,0,1))
-        before=world(body)
-        count=self.doc.UndoCount
-        attach_bodies([body])
-        self.same(world(body),before)
-        self.assertEqual(self.doc.UndoCount,count+1)
-        self.doc.undo();self.doc.recompute()
-        self.same(world(body),before)
-        self.assertNotIn('BasePathReference',body.PropertiesList)
-        self.doc.redo();self.doc.recompute()
-        self.same(world(body),before)
-        self.assertIn('BasePathReference',body.PropertiesList)
 
     def test_joint_and_trim_use_attached_body_coordinates(self):
         members=[self.body((20,30,40),end) for end in ((120,30,40),(20,130,40),(20,30,140))]
@@ -119,7 +103,7 @@ class AttachmentTests(unittest.TestCase):
         generation=ctrl.Generation
         self.doc.recompute()
         self.assertEqual(ctrl.Generation,generation)
-        target=self.body((90,0,40),(90,90,40))
+        target=self.body((120,0,40),(120,90,40))
         trim=add_auto_trim(members[0],target,clearance=1)
         self.assertEqual(trim.ErrorMsg,'')
         result=world(members[0]); tool=world(target)
@@ -141,63 +125,17 @@ class AttachmentTests(unittest.TestCase):
         self.doc.recompute()
         self.assertLess((world(body).CenterOfMass-before.CenterOfMass-App.Vector(0,0,10)).Length,1e-6)
 
-    def test_chained_joints_preserve_planar_caps_and_migrate(self):
-        for attached in (False, True):
-            with self.subTest(attached=attached):
-                first=self.body((20,30,40),(120,30,40),attach=attached)
-                second=self.body((20,30,40),(20,130,40),attach=attached)
-                third=self.body((120,30,40),(120,130,40),attach=attached)
-                start=add_auto_miter_joint([first,second])
-                self.assertEqual(start.ErrorMsg,'')
-                self.assertTrue(any(isinstance(f.Surface,Part.Plane) for f in first.Tip.Shape.Faces))
-                end=add_auto_miter_joint([first,third])
-                self.assertEqual(end.ErrorMsg,'')
-                bodies=[first,second,third]
-                for body in bodies:
-                    self.assertEqual(body.Tip.ErrorMsg,'')
-                    self.assertTrue(world(body).isValid())
-                before=[world(body) for body in bodies]
-                if not attached:
-                    attach_bodies(bodies)
-                    self.assertEqual(start.ErrorMsg,'')
-                    self.assertEqual(end.ErrorMsg,'')
-                    for body,shape in zip(bodies,before):self.same(world(body),shape)
-                self.assertLess(world(first).common(world(second)).Volume,1e-5)
-                self.assertLess(world(first).common(world(third)).Volume,1e-5)
-
-    def test_migration_preserves_native_link_instances(self):
-        body=self.body((20,30,40),(20,30,140),attach=False)
-        body.Placement=App.Placement(App.Vector(7,8,9),App.Rotation(App.Vector(1,2,3),15))
-        copies=[]
-        for transform in (False,True):
-            link=self.doc.addObject('App::Link','Instance')
-            link.setLink(body)
-            link.LinkTransform=transform
-            link.LinkPlacement=App.Placement(App.Vector(200,100,50),App.Rotation(App.Vector(0,1,0),30))
-            copies.append(link)
-        self.doc.recompute()
-        before=[link.Shape.copy() for link in copies]
-        attach_bodies([body])
-        for link,shape in zip(copies,before):self.same(link.Shape,shape)
-
-    def test_migration_joint_and_trim_preserves_entire_chain(self):
-        first=self.body((20,30,40),(120,30,40),attach=False)
-        second=self.body((20,30,40),(20,130,40),attach=False)
-        ctrl=add_auto_miter_joint([first,second])
-        target=self.body((90,0,40),(90,90,40),attach=False)
-        add_auto_trim(first,target,clearance=1)
-        bodies=[first,second,target]
-        before=[world(b) for b in bodies]
-        attach_bodies(bodies)
-        self.assertEqual(ctrl.ErrorMsg,'')
-        for body,shape in zip(bodies,before):self.same(world(body),shape)
-
-    def test_stale_path_is_rejected_without_mutating_document(self):
-        body=self.body((20,30,40),(20,30,140),attach=False)
-        old=world(body)
-        body.BasePath[0].Shape=Part.makeLine(App.Vector(50,60,70),App.Vector(50,60,170))
-        names=[o.Name for o in self.doc.Objects]
-        with self.assertRaisesRegex(ValueError,'BasePath changed'):
-            attach_bodies([body])
-        self.assertEqual([o.Name for o in self.doc.Objects],names)
-        self.same(world(body),old)
+    def test_chained_joints_preserve_planar_caps(self):
+        first=self.body((20,30,40),(120,30,40))
+        second=self.body((20,30,40),(20,130,40))
+        third=self.body((120,30,40),(120,130,40))
+        start=add_auto_miter_joint([first,second])
+        end=add_auto_miter_joint([first,third])
+        self.assertEqual(start.ErrorMsg,'')
+        self.assertEqual(end.ErrorMsg,'')
+        for body in (first,second,third):
+            self.assertEqual(body.Tip.ErrorMsg,'')
+            self.assertTrue(world(body).isValid())
+            self.assertTrue(any(isinstance(f.Surface,Part.Plane) for f in body.Tip.Shape.Faces))
+        self.assertLess(world(first).common(world(second)).Volume,1e-5)
+        self.assertLess(world(first).common(world(third)).Volume,1e-5)

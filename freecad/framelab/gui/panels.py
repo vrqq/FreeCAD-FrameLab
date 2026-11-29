@@ -4,10 +4,10 @@ import json
 
 import FreeCAD as App
 import FreeCADGui as Gui
-from PySide import QtGui as QtWidgets
+from PySide import QtCore, QtGui as QtWidgets
 
 from ..core import create_bodies, add_miter, update_feature
-from ..core.api import validate_base_paths, path_reference
+from ..core.api import validate_base_paths, path_reference, default_reference_direction
 from .vendor_browser import ProfilSelector
 from ..core.transaction import finish_transaction
 
@@ -39,6 +39,7 @@ class Panel:
     def __init__(self, title):
         self.form = QtWidgets.QWidget()
         self.form.setWindowTitle(title)
+        self.form.setMaximumWidth(420)
         self.layout = QtWidgets.QFormLayout(self.form)
         self.layout.setRowWrapPolicy(QtWidgets.QFormLayout.WrapAllRows)
         self.layout.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
@@ -80,8 +81,8 @@ class InitFields:
 
     def init_properties(self):
         profil = self.profil_selector.resolve()
-        return {"Profil": profil, "AlignmentId": self.alignment.currentText(),
-                "Offset": read_vector(self.offset), "Angle": self.angle.value(),
+        return {"Profil": profil, "AlignID": self.alignment.currentText(),
+                "XYOffset": read_vector(self.offset), "Angle": self.angle.value(),
                 "ReferenceDirection": read_vector(self.reference)}
 
 
@@ -89,30 +90,41 @@ class CreateBodyPanel(InitFields, Panel):
     def __init__(self, paths, parent=None):
         super().__init__("FrameLab — Init")
         # Keep the single-LinkSub constructor usable by macros.
-        self.paths = validate_base_paths([paths] if isinstance(paths, tuple) else paths)
+        self.paths = validate_base_paths([paths] if isinstance(paths, tuple) or hasattr(paths, 'Document') else paths)
         self.parent, self.doc = parent, self.paths[0][0].Document
         self.bodies = []
         summary = QtWidgets.QLabel("BasePath × " + str(len(self.paths)))
         summary.setToolTip("\n".join(source.Label + ("." + names[0] if names[0] else "")
                                      for source, names in self.paths))
         self.layout.addRow(summary)
-        self.init_fields(reference=path_reference(self.paths, parent=parent))
+        self.init_fields(reference=path_reference(self.paths[0], parent=parent))
+        self.auto_reference = QtWidgets.QCheckBox("按每条路径使用默认值")
+        self.auto_reference.setChecked(True)
+        self.auto_reference.toggled.connect(self._reference_mode)
+        self.layout.addRow("自动参考方向", self.auto_reference)
+        self._reference_mode(True)
         preview = QtWidgets.QPushButton("预览")
         preview.clicked.connect(self.preview)
         self.layout.addRow(preview)
         self.layout.addRow(self.message)
         self.doc.openTransaction("Create profile Bodies")
 
+    def _reference_mode(self, automatic):
+        for field in self.reference:
+            field.setEnabled(not automatic)
+
     def preview(self):
         try:
             props = self.init_properties()
+            reference = None if self.auto_reference.isChecked() else props["ReferenceDirection"]
             if not self.bodies:
                 self.bodies = create_bodies(self.paths, props["Profil"], parent=self.parent,
-                    alignment_id=props["AlignmentId"], offset=props["Offset"],
-                    angle=props["Angle"], reference_direction=props["ReferenceDirection"])
+                    alignment_id=props["AlignID"], offset=props["XYOffset"],
+                    angle=props["Angle"], reference_direction=reference)
             else:
                 for body in self.bodies:
-                    update_feature(body.Tip, recompute=False, **props)
+                    update_feature(body.Tip, recompute=False, **dict(props,
+                        ReferenceDirection=default_reference_direction(body) if reference is None else reference))
                 self.doc.recompute()
                 for body in self.bodies:
                     if body.Tip.ErrorMsg:
@@ -167,7 +179,7 @@ class EditPanel(InitFields, Panel):
                 self.layout.addRow("延长 / 缩短", self.extension)
                 self.normal = vector_fields(self.layout, "切面法向量（端点局部坐标）", obj.PlaneNormal)
             else:
-                self.init_fields(obj.Profil, alignment=obj.AlignmentId, offset=obj.Offset,
+                self.init_fields(obj.Profil, alignment=obj.AlignID, offset=obj.XYOffset,
                                  angle=obj.Angle.Value, reference=obj.ReferenceDirection)
             preview = QtWidgets.QPushButton("预览")
             preview.clicked.connect(self.preview)
@@ -194,6 +206,96 @@ class EditPanel(InitFields, Panel):
         except Exception as error:
             self.message.setText(str(error))
             return False
+
+    def accept(self):
+        if not self.preview():
+            return False
+        finish_transaction(self.doc)
+        Gui.Control.closeDialog()
+        return True
+
+    def reject(self):
+        finish_transaction(self.doc, abort=True)
+        self.doc.recompute()
+        return super().reject()
+
+
+class JointPanel(Panel):
+    def __init__(self, ctrl):
+        super().__init__('FrameLab — AutoMiterJoint')
+        from ..post_feature.auto_miter_joint import MODES
+        self.obj, self.doc = ctrl, ctrl.Document
+        if App.getActiveTransaction() is None:
+            self.doc.openTransaction('Edit AutoMiterJoint')
+        self.mode = QtWidgets.QComboBox()
+        self.mode.addItems(MODES)
+        self.mode.setCurrentText(str(ctrl.JointMode))
+        self.layout.addRow('Joint mode', self.mode)
+        self.clearance = number(ctrl.Clearance.Value)
+        self.layout.addRow('Clearance (mm)', self.clearance)
+        self.tolerance = number(ctrl.Tolerance, 1e-7)
+        self.tolerance.setDecimals(9)
+        self.tolerance.setValue(ctrl.Tolerance)
+        self.layout.addRow('Tolerance (mm)', self.tolerance)
+        self.automatic = QtWidgets.QCheckBox('Follow member ends')
+        self.automatic.setChecked(ctrl.AutoJointPoint)
+        self.layout.addRow(self.automatic)
+        self.point = vector_fields(self.layout, 'Joint point (container coordinates)', ctrl.JointPoint)
+        self.automatic.toggled.connect(self._point_mode)
+        self._point_mode(ctrl.AutoJointPoint)
+        self.members = QtWidgets.QListWidget()
+        self.members.setMaximumHeight(140)
+        self.members.setDragDropMode(QtWidgets.QAbstractItemView.InternalMove)
+        if ctrl.Inputs:
+            records = [(f, next(m.Name for m in ctrl.DeleteListner if m.BaseFeature == f))
+                       for f in ctrl.Inputs]
+        else:
+            records = [(body.Tip, body.Tip.Name) for body in self.doc.Objects
+                       if getattr(body, 'FrameLabBody', False) and body.Tip is not None]
+        for feature, name in records:
+            item = QtWidgets.QListWidgetItem(feature.getParentGeoFeatureGroup().Label, self.members)
+            item.setData(QtCore.Qt.UserRole, name)
+            if not ctrl.Inputs:
+                item.setFlags(item.flags() | QtCore.Qt.ItemIsUserCheckable)
+                item.setCheckState(QtCore.Qt.Unchecked)
+        self.layout.addRow('Members (drag to set priority)', self.members)
+        preview = QtWidgets.QPushButton('Preview')
+        preview.clicked.connect(self.preview)
+        self.layout.addRow(preview)
+        self.layout.addRow(self.message)
+
+    def _point_mode(self, automatic):
+        for field in self.point:
+            field.setEnabled(not automatic)
+
+    def preview(self):
+        ctrl = self.obj
+        if not ctrl.Inputs:
+            from ..post_feature.auto_miter_joint import append_members
+            inputs = [self.doc.getObject(self.members.item(i).data(QtCore.Qt.UserRole))
+                      for i in range(self.members.count())
+                      if self.members.item(i).checkState() == QtCore.Qt.Checked]
+            if inputs:
+                try:
+                    append_members(ctrl, inputs)
+                except Exception as error:
+                    self.message.setText(str(error))
+                    return False
+                self.members.clear()
+                for feature, name in zip(ctrl.Inputs, ctrl.MemberOrder):
+                    item = QtWidgets.QListWidgetItem(feature.getParentGeoFeatureGroup().Label, self.members)
+                    item.setData(QtCore.Qt.UserRole, name)
+        if ctrl.Inputs:
+            ctrl.MemberOrder = [self.members.item(i).data(QtCore.Qt.UserRole)
+                                for i in range(self.members.count())]
+        ctrl.AutoJointPoint = self.automatic.isChecked()
+        if not ctrl.AutoJointPoint:
+            ctrl.JointPoint = read_vector(self.point)
+        ctrl.JointMode, ctrl.Clearance = self.mode.currentText(), self.clearance.value()
+        ctrl.Tolerance = self.tolerance.value()
+        self.doc.recompute()
+        self.message.setText(ctrl.ErrorMsg)
+        return not ctrl.ErrorMsg
 
     def accept(self):
         if not self.preview():

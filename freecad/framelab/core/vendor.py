@@ -24,11 +24,12 @@ class Asset:
 
 _catalogue = None
 _providers = {}
+_assets = {}
 
 
 def asset_catalogue(*, refresh=False):
     """Read lightweight config metadata only; never instantiate asset geometry."""
-    global _catalogue, _providers
+    global _catalogue, _providers, _assets
     if _catalogue is not None and not refresh:
         return _catalogue
     records, providers, identifiers = [], {}, set()
@@ -56,12 +57,14 @@ def asset_catalogue(*, refresh=False):
                                  aliases, preview, data.get("available", True),
                                  data.get("description", "")))
     _catalogue, _providers = tuple(records), providers
+    _assets = {identifier: asset for asset in records for identifier in (asset.path,) + asset.aliases}
     return _catalogue
 
 
 def resolve_asset(asset_pathstr, *, kind=None):
     identifier = asset_pathstr.strip()
-    asset = next((a for a in asset_catalogue() if identifier in (a.path,) + a.aliases), None)
+    asset_catalogue()
+    asset = _assets.get(identifier)
     if asset is None:
         raise ValueError("Unknown vendor asset: " + identifier)
     if kind and asset.kind != kind:
@@ -153,7 +156,7 @@ def _register(doc, obj, asset, listed=True):
         obj.addProperty("App::PropertyBool", "ReferenceListed", "Vendor")
         obj.setEditorMode("ReferenceListed", 2)
     obj.ReferenceListed = listed
-    obj.Label = asset.path
+    obj.Label = f"{asset.path} ({asset.label})"
     group = reference_group(doc, create=True)
     group.addObject(obj)
     if App.GuiUp:
@@ -162,7 +165,7 @@ def _register(doc, obj, asset, listed=True):
     return obj
 
 
-def link_vendor_asset(asset_pathstr, doc=None, *, kind=None, listed=True):
+def link_vendor_asset(asset_pathstr, doc=None, *, kind=None, listed=True, recompute=True):
     """Return a document asset (not a new App::Link), reusing its logical ID.
 
     IDs such as apas/ALU_P6_2020 are not filesystem paths. A hidden reference
@@ -198,7 +201,8 @@ def link_vendor_asset(asset_pathstr, doc=None, *, kind=None, listed=True):
                 existing.ReferenceListed = listed
             _show_entry(existing)
         upgrade_asset_metadata(existing)
-        doc.recompute()
+        if recompute:
+            doc.recompute()
     return existing
 
 

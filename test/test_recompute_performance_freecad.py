@@ -20,12 +20,12 @@ class RecomputeTests(unittest.TestCase):
         self.doc = App.newDocument('RecomputeRegression')
         self.doc.UndoMode = 1
         self.sketch = self.doc.addObject('Sketcher::SketchObject', 'Paths')
-        for a, b in (((0, 0, 0), (0, 100, 0)), ((-20, 50, 0), (20, 50, 0)),
+        for a, b in (((0, 0, 0), (0, 50, 0)), ((-20, 50, 0), (20, 50, 0)),
                      ((0, 0, 0), (100, 0, 0))):
             self.sketch.addGeometry(Part.LineSegment(App.Vector(*a), App.Vector(*b)), False)
         self.doc.recompute()
         self.profil = rectangle_profil(self.doc, 10, 10)
-        self.stock = create_body(self.path_to((0, 100, 0)), self.profil)
+        self.stock = create_body(self.path_to((0, 50, 0)), self.profil)
         self.target = create_body(self.path_to((20, 50, 0)), rectangle_profil(self.doc, 20, 20))
 
     def path_to(self, end):
@@ -81,6 +81,7 @@ class RecomputeTests(unittest.TestCase):
         self.assertAlmostEqual(trim.Shape.Volume, 3900, places=3)
         self.target.MapMode = 'Deactivated'
         self.target.Placement.Base.y += 10
+        self.sketch.moveGeometry(0, 2, App.Vector(0,60,0), False)
         self.doc.recompute()
         self.assertAlmostEqual(trim.Shape.Volume, 4900, places=3)
         trim.Clearance = 2
@@ -148,4 +149,4 @@ class RecomputeTests(unittest.TestCase):
         self.assertEqual(str(self.stock.Tip.ViewObject.DisplayMode), 'Shaded')
         self.assertEqual(self.stock.Tip.ViewObject.Deviation, 1.0)
         # Meshing defaults change display only; no BRep dimensions are altered.
-        self.assertAlmostEqual(self.stock.Shape.Volume, 10000, places=4)
+        self.assertAlmostEqual(self.stock.Shape.Volume, 5000, places=4)

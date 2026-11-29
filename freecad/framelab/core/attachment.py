@@ -62,14 +62,23 @@ class PathReference:
         self.loads(None)
 
 
-def attach_body(body):
+def support_path(body):
+    """Resolve the native attachment, unwrapping our coordinate adapter."""
+    support = body.AttachmentSupport
+    if len(support) != 1 or support[0][0] is None:
+        raise ValueError('Attach the Body to exactly one open BasePath edge')
+    source, names = support[0]
+    if isinstance(getattr(source, 'Proxy', None), PathReference):
+        source, names = source.BasePath
+    return source, list(names)
+
+
+def attach_body(body, link):
     """Enable native attachment. Caller owns the transaction/recompute."""
-    if 'BasePathReference' in body.PropertiesList:
-        return
     reference = body.Document.addObject('Part::FeaturePython', 'BasePathReference')
     PathReference(reference)
     reference.Label = body.Label + ' BasePath'
-    reference.BasePath = body.BasePath
+    reference.BasePath = link
     parent = parent_of(body)
     if parent:
         parent.addObject(reference)
@@ -102,13 +111,15 @@ def attachment_frame(body):
             old_parent.removeObject(reference)
         if parent:
             parent.addObject(reference)
-    if reference.BasePath != body.BasePath:
-        reference.BasePath = body.BasePath
+    if body.AttachmentSupport[0][0] != reference:
+        reference.BasePath = support_path(body)
+        body.AttachmentSupport = [(reference, ['Edge1'])]
     reference.Proxy.execute(reference)
     if reference.ErrorMsg:
         raise ValueError(reference.ErrorMsg)
     engine = body.Attacher.copy()
-    engine.References = [(reference, 'Edge1')]
+    engine.References = [(source, name) for source, names in body.AttachmentSupport
+                         for name in (names or [''])]
     engine.Mode = 'NormalToEdge'
     engine.Parameter = 0
     engine.Reverse = True

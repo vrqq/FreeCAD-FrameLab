@@ -19,7 +19,7 @@ class ClearanceTests(unittest.TestCase):
     check = NewToolsTests.check
 
     def test_apas_boolean_clearance_and_mode_switch(self):
-        stock = self.body((0, 0, 0), (100, 0, 0),
+        stock = self.body((0, 0, 0), (70, 0, 0),
                           profil=link_vendor_asset('apas/ALU_P6_2020', self.doc))
         target = self.body((70, 0, -60), (70, 0, 60),
                            profil=link_vendor_asset('apas/ALU_P6_2040', self.doc))
@@ -33,7 +33,7 @@ class ClearanceTests(unittest.TestCase):
             self.assertTrue(trim.Shape.isValid())
             self.assertLess(stock.Shape.common(target.Shape).Volume, 1e-6)
             self.assertAlmostEqual(stock.Shape.distToShape(target.Shape)[0], gap, places=5)
-        self.assertIsNotNone(prepared.offset_cache)
+        self.assertIsNotNone(trim.Proxy._hull.offset_cache)
 
     def test_round_holes_shrink_close_and_expand(self):
         ring = Part.makeFace([Part.Wire(Part.makeCircle(10)), Part.Wire(Part.makeCircle(4))],
@@ -46,15 +46,15 @@ class ClearanceTests(unittest.TestCase):
         profil = create_profil(self.doc, ring, name='Ring', material_category='Custom',
                                alignment_points={'center': [0, 0, 0]})
         target = self.body((0, 0, -50), (0, 0, 50), profil=profil)
-        stock = self.body((-20, 0, 0), (20, 0, 0), width=1, height=1)
+        stock = self.body((-20, 0, 0), (0, 0, 0), width=1, height=1)
         trim = add_auto_trim(stock, target, clearance=1, planar_cut=False)
         self.assertEqual(trim.ErrorMsg, '')
-        self.assertEqual(len(trim.Shape.Solids), 3)  # Includes material inside the bore.
-        self.assertTrue(stock.Shape.isInside(App.Vector(), 1e-7, True))
+        self.assertEqual(len(trim.Shape.Solids), 1)  # Convex hull fills the bore.
+        self.assertFalse(stock.Shape.isInside(App.Vector(), 1e-7, True))
         trim.Clearance = 5
         self.doc.recompute()
         self.assertEqual(trim.ErrorMsg, '')
-        self.assertEqual(len(trim.Shape.Solids), 2)
+        self.assertEqual(len(trim.Shape.Solids), 1)
         self.assertFalse(stock.Shape.isInside(App.Vector(), 1e-7, True))
 
     def test_end_cap_guard_keeps_round_clearance(self):
@@ -78,9 +78,10 @@ class ClearanceTests(unittest.TestCase):
         trim.Clearance = 2
         self.doc.recompute()
         self.assertIs(trim.Proxy._prepared, first)
-        self.check(trim, 7600, count=2)
+        self.check(trim, 3800)
         target.MapMode = 'Deactivated'
         target.Placement = App.Placement(App.Vector(0, 0, 5), App.Rotation(App.Vector(0, 0, 1), 13)).multiply(target.Placement)
+        stock.BasePath.Shape = Part.makeLine(App.Vector(),App.Vector(0,0,55))
         self.doc.recompute()
         self.assertIsNot(trim.Proxy._prepared, first)
         self.assertEqual(trim.ErrorMsg, '')

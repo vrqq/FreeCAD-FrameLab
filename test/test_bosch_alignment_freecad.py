@@ -1,0 +1,169 @@
+"""Focused direct-XML catalogue, alignment and native placement checks."""
+import importlib.util
+import json
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+from unittest.mock import patch
+import xml.etree.ElementTree as ET
+
+import FreeCAD as App
+import FreeCADGui as Gui
+import Part
+
+from freecad.framelab.core.api import create_body
+from freecad.framelab.core.profil import _config
+from freecad.framelab.core import vendor
+from freecad.framelab.core.transaction import finish_transaction
+from freecad.framelab.gui.panels import CreateBodyPanel
+
+ROOT = Path(__file__).resolve().parents[1]
+TEMP = ROOT/"freecad/framelab/dev/temp"
+EXPECTED = dict(middle=[0, 0, 0], Center0=[0, 10, 0], Center1=[0, -10, 0],
+    A=[0, 20, 0], B=[10, 10, 0], C=[10, -10, 0], D=[0, -20, 0], E=[-10, -10, 0], F=[-10, 10, 0],
+    cornerAB=[10, 20, 0], cornerCD=[10, -20, 0], cornerDE=[-10, -20, 0], cornerFA=[-10, 20, 0])
+
+
+class BoschAlignmentTests(unittest.TestCase):
+    def setUp(self):
+        self.previous = App.ActiveDocument
+        self.doc = App.newDocument("BoschXMLTest")
+        self.config = _config("bosch_rexroth")
+
+    def tearDown(self):
+        if Gui.Control.activeDialog():
+            Gui.Control.closeDialog()
+        finish_transaction(self.doc, abort=True)
+        App.closeDocument(self.doc.Name)
+        if self.previous and self.previous.Name in App.listDocuments():
+            App.setActiveDocument(self.previous.Name)
+
+    def body(self, key="3842993696"):
+        profile = self.config.create_asset(self.doc, key)
+        path = self.doc.addObject("Part::Feature", "WallPath")
+        path.Shape = Part.makeLine(App.Vector(), App.Vector(0, 0, 100))
+        body = create_body(path, profile, reference_direction=App.Vector(1, 0, 0))
+        return body, profile, path
+
+    def test_all_local_xml_files_are_indexed_without_json_or_geometry_loading(self):
+        with patch.object(Path, "read_text", side_effect=AssertionError("Read an old JSON catalogue")), \
+             patch.object(Part, "read", side_effect=AssertionError("Catalogue loaded STEP")):
+            config = _config("bosch_rexroth")
+        self.assertEqual(set(config.XML_HASHES), {p.name for p in (config.ROOT/"xml").glob("*.xml")})
+        expected = sum(n.find("Name") is not None and n.tag != "Language"
+                       for p in (config.ROOT/"xml").glob("*.xml") for n in ET.parse(p).getroot().iter())
+        self.assertEqual(len(config.RECORDS), expected)
+        self.assertEqual(expected, 1105)
+        profiles = [a for a in config.FRAMELAB_ASSETS.values() if a["kind"] == "profil"]
+        self.assertEqual(len(profiles), 100)
+        self.assertEqual(sum(a["available"] for a in profiles), 98)
+        self.assertIn("Machining.xml", {r["source"] for r in config.RECORDS})
+        self.assertIn("Panels.xml", {r["source"] for r in config.RECORDS})
+
+    def test_new_xml_file_and_changed_machining_rule_take_effect_directly(self):
+        with tempfile.TemporaryDirectory(dir=TEMP) as folder:
+            folder = Path(folder)
+            shutil.copy(self.config.ROOT/"config.py", folder/"config.py")
+            shutil.copytree(self.config.ROOT/"xml", folder/"xml")
+            machining = folder/"xml/Machining.xml"
+            tree = ET.parse(machining)
+            rule = next(n for n in tree.getroot().iter() if n.findtext("Name") == "DB8")
+            rule.find("Depth").text = "17.25"
+            tree.write(machining)
+            (folder/"xml/Extra.xml").write_text('<MGE><SNR ID="TestXML"><Name>Extra article</Name></SNR></MGE>')
+            spec = importlib.util.spec_from_file_location("bosch_xml_test", folder/"config.py")
+            config = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(config)
+            self.assertIn("TestXML", config.FRAMELAB_ASSETS)
+            self.assertEqual(config.mount_metadata("3842537013")["depth"], 17.25)
+
+    def test_align_ids_are_exact_xml_references_with_coincident_centres_retained(self):
+        body, profile, _ = self.body()
+        self.assertEqual(json.loads(profile.AlignmentPoints), EXPECTED)
+        self.assertEqual(str(body.Tip.AlignID), "middle")
+        self.assertEqual(body.Tip.getEnumerationsOfProperty("AlignID"), list(EXPECTED))
+        self.assertAlmostEqual(profile.Shape.BoundBox.XLength, 20)
+        self.assertAlmostEqual(profile.Shape.BoundBox.YLength, 40)
+        self.assertEqual(json.loads(profile.TappingPoints)[0]["position_mm"], EXPECTED["Center0"][:2])
+        square = self.config.create_asset(self.doc, "3842993694")
+        points = json.loads(square.AlignmentPoints)
+        self.assertEqual(points["middle"], points["Center0"])
+        self.assertIn("Center0", points)
+        self.assertNotIn("center", points)
+
+    def test_l_profile_uses_only_xml_module_centres_and_named_inner_slots(self):
+        profile = self.config.create_asset(self.doc, "3842993757")
+        points = json.loads(profile.AlignmentPoints)
+        self.assertEqual([k for k in points if k.startswith("Center")], ["Center"+str(i) for i in range(5)])
+        self.assertEqual(points["Center0"], [-40, 40, 0])
+        self.assertEqual(points["E"], [-20, 40, 0])
+        self.assertEqual(points["L"], [-40, -60, 0])
+        angle = self.config.create_asset(self.doc, "3842993708")
+        self.assertEqual(list(json.loads(angle.AlignmentPoints)), ["middle", "Center0"])
+
+    def test_xml_slot_names_place_profile_flush_to_wall_and_survive_rotation(self):
+        body, profile, _ = self.body()
+        for align, dimension, side in (("A", "Y", "Max"), ("D", "Y", "Min"),
+                                      ("B", "X", "Max"), ("E", "X", "Min")):
+            body.Tip.AlignID = align
+            self.doc.recompute()
+            shape = body.Tip.Shape
+            self.assertEqual(body.Tip.ErrorMsg, "")
+            self.assertAlmostEqual(getattr(shape.BoundBox, dimension+side), 0, places=6)
+            origin = App.Vector(-100, -100, -1)
+            if dimension == "X":
+                origin.x = -5 if side == "Min" else 0
+                wall = Part.makeBox(5, 200, 102, origin)
+            else:
+                origin.y = -5 if side == "Min" else 0
+                wall = Part.makeBox(200, 5, 102, origin)
+            self.assertLess(shape.common(wall).Volume, 1e-6)
+            self.assertLess(shape.distToShape(wall)[0], 1e-6)
+        body.Tip.Angle = 37
+        body.Tip.AlignID = "Center1"
+        self.doc.recompute()
+        expected = App.Rotation(App.Vector(0, 0, 1), 37).multVec(App.Vector(0, 10, 0))+App.Vector(0, 0, 50)
+        self.assertLess((body.Tip.Shape.CenterOfMass-expected).Length, 1e-6)
+
+    def test_closed_slots_and_source_geometry_use_the_same_xml_frame(self):
+        profile = self.config.create_asset(self.doc, "3842993690")
+        node = self.config.FRAMELAB_ASSETS["3842993690"]["record"]["node"]
+        for slot in node.findall("Slots/Slot"):
+            normal = App.Vector(*self.config.NORMALS[slot.findtext("direction")], 0)
+            point = App.Vector(*self.config._xy(slot))-normal*.1
+            self.assertEqual(profile.Shape.isInside(point, 1e-6, True), slot.findtext("open") == "false")
+        self.assertEqual([s["id"] for s in json.loads(profile.Slots)["items"]], ["A"])
+        self.assertTrue(all(name in json.loads(profile.AlignmentPoints) for name in ("A", "B", "C", "D")))
+
+    def test_corner_between_adjacent_slot_planes_is_selectable_in_init(self):
+        body, profile, _ = self.body("3842993694")
+        points = json.loads(profile.AlignmentPoints)
+        self.assertEqual(points["cornerBC"], [10, 10, 0])
+        body.Tip.AlignID = "cornerBC"
+        self.doc.recompute()
+        self.assertEqual(body.Tip.ErrorMsg, "")
+        self.assertAlmostEqual(body.Tip.Shape.BoundBox.XMax, 0, places=6)
+        self.assertAlmostEqual(body.Tip.Shape.BoundBox.YMax, 0, places=6)
+        lprofile = self.config.create_asset(self.doc, "3842993697")
+        self.assertEqual(json.loads(lprofile.AlignmentPoints)["cornerDE"], [0, 0, 0])
+
+    def test_native_panel_and_save_reopen_keep_middle_and_xml_slot_choice(self):
+        body, profile, path = self.body()
+        panel = CreateBodyPanel((path, [""]))
+        panel._profil_changed(profile)
+        self.assertEqual(panel.alignment.currentText(), "middle")
+        panel.reject()
+        body.Tip.AlignID = "B"
+        self.doc.recompute()
+        saved = str(TEMP/"BoschXMLRoundtrip.FCStd")
+        name = body.Name
+        self.doc.saveAs(saved)
+        App.closeDocument(self.doc.Name)
+        self.doc = App.openDocument(saved)
+        init = self.doc.getObject(name).Tip
+        self.doc.recompute()
+        self.assertEqual(str(init.AlignID), "B")
+        self.assertEqual(init.getEnumerationsOfProperty("AlignID"), list(EXPECTED))
+        self.assertEqual(init.ErrorMsg, "")
+        self.assertAlmostEqual(init.Shape.BoundBox.XMax, 0, places=6)

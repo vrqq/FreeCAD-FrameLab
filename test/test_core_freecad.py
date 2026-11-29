@@ -71,7 +71,7 @@ class CoreTests(unittest.TestCase):
 
     def test_init_line_and_live_length(self):
         self.valid(self.body.Tip, 40000)
-        self.assertEqual(self.body.BasePath[0], self.line)
+        self.assertEqual(self.body.BasePath, self.line)
         self.line.Shape = Part.makeLine(App.Vector(), App.Vector(0, 0, 130))
         self.doc.recompute()
         self.valid(self.body.Tip, 52000)
@@ -259,11 +259,11 @@ class CoreTests(unittest.TestCase):
     def test_invalid_geometry_inputs(self):
         init = self.body.Tip
         invalid = self.doc.addObject("App::FeaturePython", "NoShape")
-        self.body.BasePath = (invalid, [])
+        self.body.AttachmentSupport = [(invalid, [])]
         self.doc.recompute()
-        self.assertIn("Shape", init.ErrorMsg)
+        self.assertTrue(init.ErrorMsg)
         self.assertTrue(init.Shape.isNull())
-        self.body.BasePath = (self.line, [""])
+        self.body.AttachmentSupport = [(self.body.BasePathReference, ["Edge1"])]
         self.doc.recompute()
         self.valid(init, 40000)
         update_feature(init, ReferenceDirection=App.Vector(0, 0, 1))
@@ -334,7 +334,7 @@ class CoreTests(unittest.TestCase):
         self.assertIsInstance(b.Tip.Proxy, PostFeature)
         self.doc.recompute()
         self.valid(b.Tip, 42000)
-        b.BasePath[0].Shape = Part.makeLine(App.Vector(), App.Vector(0, 0, 120))
+        b.BasePath.Shape = Part.makeLine(App.Vector(), App.Vector(0, 0, 120))
         self.doc.recompute()
         self.valid(self.doc.getObject(tip_name), 50000)
 

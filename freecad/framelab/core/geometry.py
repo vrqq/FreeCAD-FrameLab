@@ -86,7 +86,8 @@ def base_path_edge(source, names):
 
 def path_edge(body):
     """BasePath geometry expressed in the Body's parent coordinates."""
-    link = body.BasePath
+    from .attachment import support_path
+    link = support_path(body)
     if not link or link[0] is None:
         raise ValueError("BasePath is missing")
     source, names = link
@@ -112,20 +113,37 @@ def edge_frame(edge, reference):
     return App.Placement(start, rotation), edge.Length
 
 
-def sweep_section(face, edge):
+def sweep_section(face, edge, rotation=None):
     """Sweep outer and inner wires with OCCT's corrected Frenet transport."""
     spine = Part.Wire([edge])
     outer = face.OuterWire
-    shape = spine.makePipeShell([outer], True, False)
+    pipe = Part.BRepOffsetAPI.MakePipeShell(spine)
+    pipe.setFrenetMode(False)
+    pipe.add(outer)
+    pipe.build()
+    # Derive the transported frame from corresponding section vertices. This
+    # uses OCCT's actual trihedron, including spatial spline inflections.
+    if rotation is not None:
+        first, last = pipe.firstShape().Vertexes, pipe.lastShape().Vertexes
+        start, end = edge.valueAt(edge.FirstParameter), edge.valueAt(edge.LastParameter)
+        i = max(range(len(first)), key=lambda j: (first[j].Point - start).Length)
+        a, b = first[i].Point - start, last[i].Point - end
+        z0, z1 = edge.tangentAt(edge.FirstParameter), edge.tangentAt(edge.LastParameter)
+        r0 = App.Rotation(a, z0.cross(a), z0, 'ZXY')
+        r1 = App.Rotation(b, z1.cross(b), z1, 'ZXY')
+        end_rotation = r1.multiply(r0.inverted()).multiply(rotation)
+    pipe.makeSolid()
+    shape = pipe.shape()
     holes = [spine.makePipeShell([wire], True, False)
              for wire in face.Wires if not wire.isSame(outer)]
     if holes:
         shape = shape.cut(tuple(holes))
-    return solid(shape)
+    shape = solid(shape)
+    return shape if rotation is None else (shape, end_rotation)
 
 
-def clip_plane(shape, origin, inward):
-    """Keep the half-space toward inward, bounded beyond the input BRep."""
+def plane_tool(shape, origin, inward):
+    """A half-space box bounded beyond the input BRep."""
     inward = App.Vector(inward)
     inward.normalize()
     bb = shape.BoundBox
@@ -133,16 +151,26 @@ def clip_plane(shape, origin, inward):
     box = Part.makeBox(2 * radius, 2 * radius, 2 * radius,
                        App.Vector(-radius, -radius, 0))
     box.Placement = App.Placement(origin, App.Rotation(App.Vector(0, 0, 1), inward))
-    return solid(shape.common(box).removeSplitter())
+    return box
 
 
-def extend_end(shape, direction, distance):
+def clip_plane(shape, origin, inward):
+    return solid(shape.common(plane_tool(shape, origin, inward)).removeSplitter())
+
+
+def end_caps(shape, direction, anchor=None, remote=None):
+    return [face for face in shape.Faces
+            if isinstance(face.Surface, Part.Plane)
+            and face.normalAt(0, 0).dot(direction) > TOLERANCE
+            and (anchor is None or (face.CenterOfMass - anchor).Length
+                 < (face.CenterOfMass - remote).Length)]
+
+
+def extend_end(shape, direction, distance, caps=None):
     """Extrude the current end cap, keeping all upstream machining intact."""
     if distance <= 0:
         return shape.copy()
-    caps = [face for face in shape.Faces
-            if isinstance(face.Surface, Part.Plane)
-            and face.normalAt(0, 0).dot(direction) > TOLERANCE]
+    caps = end_caps(shape, direction) if caps is None else caps
     if not caps:
         raise ValueError("Cannot unambiguously extend the current end cap")
     # A previous Miter can leave an angled face adjoining a residual flat cap.
@@ -161,7 +189,7 @@ def extend_end(shape, direction, distance):
     return solid(shape.multiFuse(extensions).removeSplitter())
 
 
-def extend_to_plane(shape, direction, origin, normal):
+def extend_to_plane(shape, direction, origin, normal, caps=None):
     """Supply enough stock for every end-cap ray to reach the target plane.
 
     For a cap point p the required travel is n.(origin-p) / n.direction.
@@ -175,9 +203,7 @@ def extend_to_plane(shape, direction, origin, normal):
     denominator = normal.dot(direction)
     if abs(denominator) <= TOLERANCE:
         raise ValueError("Cutting plane must intersect the path tangent")
-    caps = [face for face in shape.Faces
-            if isinstance(face.Surface, Part.Plane)
-            and face.normalAt(0, 0).dot(direction) > TOLERANCE]
+    caps = end_caps(shape, direction) if caps is None else caps
     if not caps:
         raise ValueError("Cannot identify a planar end cap to extend to the cutting plane")
     distance = 0.0
@@ -194,4 +220,4 @@ def extend_to_plane(shape, direction, origin, normal):
     # Let the cutting plane pass inside the temporary stock, avoiding a
     # tangent-only Boolean intersection at the farthest profile point.
     margin = max(10 * TOLERANCE, shape.BoundBox.DiagonalLength * 1e-9)
-    return extend_end(shape, direction, distance + margin)
+    return extend_end(shape, direction, distance + margin, caps)

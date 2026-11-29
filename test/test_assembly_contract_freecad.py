@@ -52,7 +52,7 @@ class AssemblyContractTests(unittest.TestCase):
         second = self.body((10,20,30),(10,120,30))
         miter = add_miter(first,side='End',extension=-5)
         self.assertEqual(miter.ErrorMsg,'')
-        self.assertIn('Hidden',first.getEditorMode('BasePath'))
+        self.assertIn('ReadOnly',first.getEditorMode('BasePath'))
         self.assertIn('Hidden',first.BasePathReference.getEditorMode('BasePath'))
         before = miter.Proxy.path_endpoints(miter)
         self.assertEqual(before,[App.Vector(10,20,30),App.Vector(110,20,30)])
@@ -69,7 +69,7 @@ class AssemblyContractTests(unittest.TestCase):
             ctrl.Proxy.execute(ctrl)
             self.assertEqual(ctrl.ErrorMsg,'')
         snapshot = ctrl.Proxy.snapshot(ctrl)
-        source = first.BasePath[0]
+        source = first.BasePath
         source.Shape = Part.makeLine(App.Vector(10,20,30),App.Vector(130,20,30))
         self.assertEqual(ctrl.Proxy.snapshot(ctrl),snapshot)
         self.doc.recompute()
@@ -82,7 +82,7 @@ class AssemblyContractTests(unittest.TestCase):
         App.closeDocument(self.doc.Name)
         self.doc = App.openDocument(str(filename))
         self.doc.recompute()
-        self.assertIn('Hidden',self.doc.getObject(name).getEditorMode('BasePath'))
+        self.assertIn('ReadOnly',self.doc.getObject(name).getEditorMode('BasePath'))
         self.assertEqual(self.doc.getObject(ctrl_name).ErrorMsg,'')
 
     def test_transformed_assembly_batch_joint_trim_and_idle(self):
@@ -95,7 +95,7 @@ class AssemblyContractTests(unittest.TestCase):
             self.assertLess((body.getGlobalPlacement().Base-self.assembly.Placement.Base).Length,1e-6)
         ctrl = add_auto_miter_joint(bodies)
         self.assertEqual(ctrl.ErrorMsg,'')
-        target = self.body((70,-30,0),(70,30,0))
+        target = self.body((100,-30,0),(100,30,0))
         trim = add_auto_trim(bodies[0],target,clearance=1)
         self.assertEqual(trim.ErrorMsg,'')
         self.assertLess(self.world(bodies[0]).common(self.world(target)).Volume,1e-6)

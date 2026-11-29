@@ -44,7 +44,7 @@ class VendorTests(unittest.TestCase):
         asset = link_vendor_asset("apas/ALU_P6_2020", self.doc)
         count = len(self.doc.Objects)
         self.assertEqual(reference_group(self.doc).Group, [asset])
-        self.assertEqual(asset.Label, "apas/ALU_P6_2020")
+        self.assertEqual(asset.Label, "apas/ALU_P6_2020 (P6-2020)")
         self.assertFalse(asset.Visibility)
         self.assertTrue(asset.ViewObject.ShowInTree)
         self.assertEqual(link_vendor_asset("apas/P6_2020", self.doc), asset)
@@ -145,7 +145,7 @@ class VendorTests(unittest.TestCase):
     def test_init_switch_preview_cancel_and_accept(self):
         body = self.body()
         init, original = body.Tip, body.Tip.Profil
-        init.AlignmentId = "bottom_left"
+        init.AlignID = "bottom_left"
         self.doc.recompute()
         panel = EditPanel(init)
         Gui.Control.showDialog(panel)
@@ -153,13 +153,13 @@ class VendorTests(unittest.TestCase):
         self.assertTrue(panel.preview(), panel.message.text())
         first_name = init.Profil.Name
         self.assertEqual(init.Profil.AssetPath, "apas/ALU_P6_2020")
-        self.assertEqual(init.AlignmentId, "center")
+        self.assertEqual(init.AlignID, "center")
         panel.profil_selector.path.setText("apas/ALU_P6_2040")
         self.assertTrue(panel.preview(), panel.message.text())
         self.assertTrue(self.doc.getObject(first_name).ViewObject.ShowInTree)
         panel.reject()
         self.assertEqual(init.Profil, original)
-        self.assertEqual(init.AlignmentId, "bottom_left")
+        self.assertEqual(init.AlignID, "bottom_left")
         self.assertIsNone(self.doc.getObject(first_name))
         panel = EditPanel(init)
         Gui.Control.showDialog(panel)

@@ -64,7 +64,7 @@ class VendorUpdateTests(unittest.TestCase):
         for key, point in points.items():
             self.assertTrue(any((centre - App.Vector(*point)).Length < 1e-6 for centre in centres))
             body = self.body(asset)
-            body.Tip.AlignmentId = key
+            body.Tip.AlignID = key
             self.doc.recompute()
             self.assertEqual(body.Tip.ErrorMsg, "")
             self.assertAlmostEqual(body.Shape.BoundBox.XMin, asset.Shape.BoundBox.XMin - point[0], places=5)

@@ -225,7 +225,7 @@ class AutoMiterTests(unittest.TestCase):
             self.assertAlmostEqual(value, obj.Shape.Volume, places=5)
         ctrl.JointMode = 'FirstPriority'; self.doc.recompute()
         first = [o.Shape.Volume for o in self.outputs(inputs)]
-        ctrl.Inputs = list(reversed(inputs)); self.doc.recompute()
+        ctrl.MemberOrder = list(reversed(ctrl.MemberOrder)); self.doc.recompute()
         self.valid(ctrl, self.outputs(inputs))
         self.assertLess(self.outputs(inputs)[0].Shape.Volume, first[0])
         self.assertGreater(self.outputs(inputs)[1].Shape.Volume, first[1])
@@ -240,7 +240,7 @@ class AutoMiterTests(unittest.TestCase):
                 add_auto_miter_joint(values, **params)
             self.assertEqual([o.Name for o in self.doc.Objects], names)
             self.assertEqual(self.outputs(inputs), inputs)
-        line = inputs[1].getParentGeoFeatureGroup().BasePath[0]
+        line = inputs[1].getParentGeoFeatureGroup().BasePath
         inputs[1].ReferenceDirection = App.Vector(0, 0, 1)
         for degrees in (0, 5, 10, 170, 175, 180):
             angle = math.radians(degrees)
@@ -261,10 +261,10 @@ class AutoMiterTests(unittest.TestCase):
         self.doc.redo(); self.doc.recompute()
         ctrl = self.doc.getObject(ctrl_name)
         self.valid(ctrl, self.outputs(inputs))
-        # Moving the joint before its fixed predecessor would create a cycle.
+        # Inputs follow each member's new predecessor after a move.
         joint = inputs[0].getParentGeoFeatureGroup().Tip
-        with self.assertRaises(Exception):
-            move_feature(joint, 1)
+        move_feature(joint, 1)
+        self.assertEqual(joint.BaseFeature, ctrl.Inputs[0])
         self.doc.recompute()
         self.valid(ctrl, [o for o in self.doc.Objects if getattr(o, 'FeatureType', '') == 'AutoMiterJoint'])
         expected = {o.Name: o.Shape.Volume for o in self.doc.Objects if getattr(o, 'FeatureType', '') == 'AutoMiterJoint'}

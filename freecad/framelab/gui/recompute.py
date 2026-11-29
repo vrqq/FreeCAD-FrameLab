@@ -1,4 +1,4 @@
-"""Coalesce native Profil property edits after FreeCAD has dirtied its Links."""
+"""Coalesce native property edits after FreeCAD has dirtied dependencies."""
 
 import FreeCAD as App
 from PySide import QtCore

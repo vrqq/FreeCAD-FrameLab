@@ -49,8 +49,8 @@ class SketchBodyCreationTests(unittest.TestCase):
         self.assertLess((middle - actual).Length, 1e-5)
         for obj in (self.frame, self.sketch, body, body.Tip):
             obj.OutListRecursive
-        self.assertEqual(body.BasePath[0], self.sketch)
-        self.assertEqual(list(body.BasePath[1]), ['Edge4'])
+        self.assertEqual(body.BasePath, self.sketch)
+        self.assertEqual(list(body.BasePathReference.BasePath[1]), ['Edge4'])
 
     def test_reproduce_native_cycle_then_create_at_root_and_follow_attachment(self):
         # Demonstrate the original failure without changing the source Sketch.

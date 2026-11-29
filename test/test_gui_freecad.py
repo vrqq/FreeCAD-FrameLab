@@ -74,6 +74,7 @@ class GuiTests(unittest.TestCase):
         panel = CreateBodyPanel((self.line, [""]))
         Gui.Control.showDialog(panel)
         panel.profil_selector.path.setText(self.body.Tip.Profil.Name)
+        panel.auto_reference.setChecked(False)
         for field in panel.reference:
             field.setValue(0)
         self.assertFalse(panel.accept())
