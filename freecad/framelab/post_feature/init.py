@@ -31,8 +31,8 @@ class Init(PostFeature):
         container = getattr(parent_of(body), 'Name', None)
         before = json.loads(obj.ProcessData)
         if 'reference_container' in before and before['reference_container'] != container:
-            # Native reparenting may eject both Body and support to root.
-            # Persist the old reference direction, independent of either parent.
+            # Preserve the world reference direction when the Body changes
+            # containers, including native reparenting to the document root.
             obj.ReferenceDirection = scope_of(body).Rotation.inverted().multVec(
                 vector(before['reference_direction_world']))
         from ..core.attachment import attachment_frame

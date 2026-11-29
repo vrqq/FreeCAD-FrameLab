@@ -85,6 +85,39 @@ class InitFields:
                 "XYOffset": read_vector(self.offset), "Angle": self.angle.value(),
                 "ReferenceDirection": read_vector(self.reference)}
 
+    def init_preview(self):
+        self._previewing = False
+        self._preview_closed = False
+        self.preview_enabled = QtWidgets.QCheckBox("预览")
+        self.preview_enabled.setChecked(True)
+        self.preview_timer = QtCore.QTimer(self.form)
+        self.preview_timer.setSingleShot(True)
+        self.preview_timer.setInterval(180)
+        self.preview_timer.timeout.connect(self.preview)
+        self.preview_enabled.toggled.connect(self._schedule_preview)
+        self.profil_selector.selected.connect(self._schedule_preview)
+        self.alignment.currentIndexChanged.connect(self._schedule_preview)
+        for field in [*self.offset, self.angle, *self.reference]:
+            field.valueChanged.connect(self._schedule_preview)
+        if hasattr(self, "auto_reference"):
+            self.auto_reference.toggled.connect(self._schedule_preview)
+        self.layout.addRow(self.preview_enabled)
+
+    def _schedule_preview(self, *args):
+        if self._preview_closed or self._previewing:
+            return
+        if self.preview_enabled.isChecked():
+            self.preview_timer.start()
+        else:
+            self.preview_timer.stop()
+
+    def _stop_preview(self, *, close=False):
+        timer = getattr(self, "preview_timer", None)
+        if timer is not None:
+            timer.stop()
+        if close:
+            self._preview_closed = True
+
 
 class CreateBodyPanel(InitFields, Panel):
     def __init__(self, paths, parent=None):
@@ -103,9 +136,7 @@ class CreateBodyPanel(InitFields, Panel):
         self.auto_reference.toggled.connect(self._reference_mode)
         self.layout.addRow("自动参考方向", self.auto_reference)
         self._reference_mode(True)
-        preview = QtWidgets.QPushButton("预览")
-        preview.clicked.connect(self.preview)
-        self.layout.addRow(preview)
+        self.init_preview()
         self.layout.addRow(self.message)
         self.doc.openTransaction("Create profile Bodies")
 
@@ -114,6 +145,8 @@ class CreateBodyPanel(InitFields, Panel):
             field.setEnabled(not automatic)
 
     def preview(self):
+        self._stop_preview()
+        self._previewing = True
         try:
             props = self.init_properties()
             reference = None if self.auto_reference.isChecked() else props["ReferenceDirection"]
@@ -141,10 +174,13 @@ class CreateBodyPanel(InitFields, Panel):
             self.doc.openTransaction("Create profile Bodies")
             self.message.setText(str(error))
             return False
+        finally:
+            self._previewing = False
 
     def accept(self):
         if not self.preview():
             return False
+        self._stop_preview(close=True)
         finish_transaction(self.doc)
         Gui.Selection.clearSelection()
         for body in self.bodies:
@@ -153,6 +189,7 @@ class CreateBodyPanel(InitFields, Panel):
         return True
 
     def reject(self):
+        self._stop_preview(close=True)
         finish_transaction(self.doc, abort=True)
         self.bodies = []
         self.doc.recompute()
@@ -181,15 +218,20 @@ class EditPanel(InitFields, Panel):
             else:
                 self.init_fields(obj.Profil, alignment=obj.AlignID, offset=obj.XYOffset,
                                  angle=obj.Angle.Value, reference=obj.ReferenceDirection)
-            preview = QtWidgets.QPushButton("预览")
-            preview.clicked.connect(self.preview)
-            self.layout.addRow(preview)
+            if obj.FeatureType == "Init":
+                self.init_preview()
+            else:
+                preview = QtWidgets.QPushButton("预览")
+                preview.clicked.connect(self.preview)
+                self.layout.addRow(preview)
             self.layout.addRow(self.message)
         except Exception:
             finish_transaction(self.doc, abort=True)
             raise
 
     def preview(self):
+        self._stop_preview()
+        self._previewing = True
         try:
             obj = self.obj
             if obj.FeatureType == "Miter":
@@ -206,15 +248,19 @@ class EditPanel(InitFields, Panel):
         except Exception as error:
             self.message.setText(str(error))
             return False
+        finally:
+            self._previewing = False
 
     def accept(self):
         if not self.preview():
             return False
+        self._stop_preview(close=True)
         finish_transaction(self.doc)
         Gui.Control.closeDialog()
         return True
 
     def reject(self):
+        self._stop_preview(close=True)
         finish_transaction(self.doc, abort=True)
         self.doc.recompute()
         return super().reject()

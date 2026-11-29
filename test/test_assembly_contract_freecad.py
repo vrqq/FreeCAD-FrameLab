@@ -91,7 +91,7 @@ class AssemblyContractTests(unittest.TestCase):
         bodies = create_bodies(paths,self.profil)
         for body in bodies:
             self.assertEqual(body.getParentGeoFeatureGroup(),self.assembly)
-            self.assertEqual(body.BasePathReference.getParentGeoFeatureGroup(),self.assembly)
+            self.assertEqual(body.BasePathReference.getParentGeoFeatureGroup(),body)
             self.assertLess((body.getGlobalPlacement().Base-self.assembly.Placement.Base).Length,1e-6)
         ctrl = add_auto_miter_joint(bodies)
         self.assertEqual(ctrl.ErrorMsg,'')
@@ -160,7 +160,7 @@ class AssemblyContractTests(unittest.TestCase):
                 self.doc.recompute()
                 finish_transaction(self.doc)
                 self.assertEqual(body.Tip.ErrorMsg,'')
-                self.assertEqual(body.BasePathReference.getParentGeoFeatureGroup(),destination)
+                self.assertEqual(body.BasePathReference.getParentGeoFeatureGroup(),body)
                 result = self.world(body)
                 self.assertLess((result.CenterOfMass-before.CenterOfMass).Length,1e-6)
                 self.assertLess(result.cut(before).Volume+before.cut(result).Volume,1e-6)
@@ -168,7 +168,7 @@ class AssemblyContractTests(unittest.TestCase):
         self.doc.undo()
         self.doc.recompute()
         self.assertEqual(body.getParentGeoFeatureGroup(),self.assembly)
-        self.assertEqual(body.BasePathReference.getParentGeoFeatureGroup(),self.assembly)
+        self.assertEqual(body.BasePathReference.getParentGeoFeatureGroup(),body)
 
     def test_native_solver_can_position_detached_frame_body(self):
         import JointObject

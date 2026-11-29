@@ -22,7 +22,8 @@ ROOT = Path(__file__).resolve().parents[1]
 TEMP = ROOT/"freecad/framelab/dev/temp"
 EXPECTED = dict(middle=[0, 0, 0], Center0=[0, 10, 0], Center1=[0, -10, 0],
     A=[0, 20, 0], B=[10, 10, 0], C=[10, -10, 0], D=[0, -20, 0], E=[-10, -10, 0], F=[-10, 10, 0],
-    cornerAB=[10, 20, 0], cornerCD=[10, -20, 0], cornerDE=[-10, -20, 0], cornerFA=[-10, 20, 0])
+    cornerAB=[10, 20, 0], cornerCD=[10, -20, 0], cornerDE=[-10, -20, 0], cornerFA=[-10, 20, 0],
+    middleXMin=[-10, 0, 0], middleXMax=[10, 0, 0], middleYMin=[0, -20, 0], middleYMax=[0, 20, 0])
 
 
 class BoschAlignmentTests(unittest.TestCase):
@@ -91,6 +92,7 @@ class BoschAlignmentTests(unittest.TestCase):
         self.assertEqual(points["middle"], points["Center0"])
         self.assertIn("Center0", points)
         self.assertNotIn("center", points)
+        self.assertFalse(any(k.startswith(("middleX", "middleY")) for k in points))
 
     def test_l_profile_uses_only_xml_module_centres_and_named_inner_slots(self):
         profile = self.config.create_asset(self.doc, "3842993757")
@@ -100,7 +102,64 @@ class BoschAlignmentTests(unittest.TestCase):
         self.assertEqual(points["E"], [-20, 40, 0])
         self.assertEqual(points["L"], [-40, -60, 0])
         angle = self.config.create_asset(self.doc, "3842993708")
-        self.assertEqual(list(json.loads(angle.AlignmentPoints)), ["middle", "Center0"])
+        self.assertEqual(list(json.loads(angle.AlignmentPoints)),
+                         ["middle", "Center0", "middleXMin", "middleXMax", "middleYMin", "middleYMax"])
+
+    def test_envelope_midpoints_follow_actual_geometry_without_slots_or_centres(self):
+        shape = Part.Face(Part.makePolygon([App.Vector(x, y, 0) for x, y in
+                                           ((5, -30), (25, -30), (25, 10), (5, 10), (5, -30))]))
+        node = ET.fromstring('<Profile><xDim>999</xDim><yDim>999</yDim></Profile>')
+        self.assertEqual(self.config.profile_alignment_points(shape, node), dict(
+            middle=[15, -10, 0], middleXMin=[5, -10, 0], middleXMax=[25, -10, 0],
+            middleYMin=[15, -30, 0], middleYMax=[15, 10, 0]))
+        # Tiny geometry noise must not turn a coincident XML centre into a miss.
+        ET.SubElement(node, "CenterLines").append(ET.fromstring(
+            '<CenterLine><xPos>15.0000001</xPos><yPos>-10</yPos></CenterLine>'))
+        self.assertEqual(list(self.config.profile_alignment_points(shape, node)), ["middle", "Center0"])
+
+    def test_reusing_embedded_vendor_profile_refreshes_saved_alignment_points(self):
+        vendor.asset_catalogue(refresh=True)
+        profile = vendor.link_vendor_asset('bosch/3842993696', self.doc)
+        body, _, _ = self.body()
+        body.Tip.Profil = profile
+        profile.AlignmentPoints = json.dumps({'middle': [0, 0, 0]})
+        self.doc.recompute()
+        self.assertEqual(body.Tip.getEnumerationsOfProperty('AlignID'), ['middle'])
+        name = profile.Name
+        refreshed = vendor.link_vendor_asset('bosch/3842993696', self.doc)
+        self.assertEqual(refreshed.Name, name)
+        self.assertEqual(body.Tip.Profil, refreshed)
+        self.assertEqual(json.loads(refreshed.AlignmentPoints), EXPECTED)
+        self.assertEqual(body.Tip.getEnumerationsOfProperty('AlignID'), list(EXPECTED))
+        body.Tip.AlignID = 'middleXMax'
+        self.doc.recompute()
+        self.assertEqual(body.Tip.ErrorMsg, '')
+
+    def test_envelope_midpoints_place_2040_against_wall_at_middle_height(self):
+        body, _, _ = self.body()
+        for align, axis, side in (("middleXMin", "X", "Min"), ("middleXMax", "X", "Max"),
+                                  ("middleYMin", "Y", "Min"), ("middleYMax", "Y", "Max")):
+            for angle in (0, 37):
+                body.Tip.AlignID = align
+                body.Tip.Angle = angle
+                self.doc.recompute()
+                self.assertEqual(body.Tip.ErrorMsg, "")
+                # Bring the rotated section back into its wall frame.
+                shape = body.Tip.Shape.copy()
+                shape.rotate(App.Vector(), App.Vector(0, 0, 1), -angle)
+                bounds = shape.optimalBoundingBox(False, False)
+                self.assertAlmostEqual(getattr(bounds, axis+side), 0, places=6)
+                other = "Y" if axis == "X" else "X"
+                self.assertAlmostEqual(getattr(bounds.Center, other.lower()), 0, places=6)
+                origin = App.Vector(-100, -100, -1)
+                if axis == "X":
+                    origin.x = -5 if side == "Min" else 0
+                    wall = Part.makeBox(5, 200, 102, origin)
+                else:
+                    origin.y = -5 if side == "Min" else 0
+                    wall = Part.makeBox(200, 5, 102, origin)
+                self.assertLess(shape.common(wall).Volume, 1e-6)
+                self.assertLess(shape.distToShape(wall)[0], 1e-6)
 
     def test_xml_slot_names_place_profile_flush_to_wall_and_survive_rotation(self):
         body, profile, _ = self.body()
@@ -148,13 +207,13 @@ class BoschAlignmentTests(unittest.TestCase):
         lprofile = self.config.create_asset(self.doc, "3842993697")
         self.assertEqual(json.loads(lprofile.AlignmentPoints)["cornerDE"], [0, 0, 0])
 
-    def test_native_panel_and_save_reopen_keep_middle_and_xml_slot_choice(self):
+    def test_native_panel_and_save_reopen_keep_middle_and_envelope_choice(self):
         body, profile, path = self.body()
         panel = CreateBodyPanel((path, [""]))
         panel._profil_changed(profile)
         self.assertEqual(panel.alignment.currentText(), "middle")
         panel.reject()
-        body.Tip.AlignID = "B"
+        body.Tip.AlignID = "middleXMax"
         self.doc.recompute()
         saved = str(TEMP/"BoschXMLRoundtrip.FCStd")
         name = body.Name
@@ -163,7 +222,7 @@ class BoschAlignmentTests(unittest.TestCase):
         self.doc = App.openDocument(saved)
         init = self.doc.getObject(name).Tip
         self.doc.recompute()
-        self.assertEqual(str(init.AlignID), "B")
+        self.assertEqual(str(init.AlignID), "middleXMax")
         self.assertEqual(init.getEnumerationsOfProperty("AlignID"), list(EXPECTED))
         self.assertEqual(init.ErrorMsg, "")
         self.assertAlmostEqual(init.Shape.BoundBox.XMax, 0, places=6)

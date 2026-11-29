@@ -6,7 +6,7 @@ import FreeCAD as App
 import Part
 
 from freecad.framelab.core import (create_body, rectangle_profil, add_auto_trim,
-                                  add_auto_miter_joint)
+                                  add_auto_miter_joint, add_miter)
 from freecad.framelab.core.transaction import finish_transaction
 
 
@@ -44,6 +44,10 @@ class AttachmentTests(unittest.TestCase):
 
     def test_placement_local_geometry_path_changes_offset_and_idle(self):
         body = self.body((20,30,40),(20,30,140))
+        self.assertEqual(body.BasePathReference.getParentGeoFeatureGroup(), body)
+        self.assertEqual(body.getTypeIdOfProperty('BasePathReference'), 'App::PropertyLinkChild')
+        self.assertIn(body.BasePathReference, body.Group)
+        self.assertNotIn('BaseFeature', body.BasePathReference.PropertiesList)
         self.assertEqual(body.Placement.Base, App.Vector(20,30,40))
         self.assertLess((body.Placement.Rotation.multVec(App.Vector(0,0,1))-App.Vector(0,0,1)).Length,1e-6)
         self.assertAlmostEqual(body.Tip.Shape.BoundBox.ZMin,0)
@@ -67,6 +71,26 @@ class AttachmentTests(unittest.TestCase):
         pose=App.Placement(body.Placement)
         self.doc.recompute()
         self.assertEqual(body.Placement,pose)
+
+    def test_grouped_body_owns_reference_and_whole_body_deletion_leaves_no_helper(self):
+        part = self.doc.addObject('App::Part', 'Frame')
+        group = self.doc.addObject('App::DocumentObjectGroup', 'Profiles')
+        part.addObject(group)
+        path = self.doc.addObject('Part::Feature', 'Path')
+        path.Shape = Part.makeLine(App.Vector(), App.Vector(0, 0, 100))
+        group.addObject(path)
+        body = create_body(path, self.profil)
+        reference_name = body.BasePathReference.Name
+        self.assertEqual(body.BasePathReference.getParentGeoFeatureGroup(), body)
+        self.assertNotIn(body.BasePathReference, group.Group)
+        self.assertNotIn(body.BasePathReference, part.Group)
+        self.assertEqual(body.Tip.ErrorMsg, '')
+        miter = add_miter(body, extension=-5)
+        self.assertNotIn('BaseFeature', body.BasePathReference.PropertiesList)
+        self.assertEqual(miter.BaseFeature.FeatureType, 'Init')
+        body.removeObjectsFromDocument()
+        self.doc.removeObject(body.Name)
+        self.assertIsNone(self.doc.getObject(reference_name))
 
     def test_different_parent_parts_and_source_retarget(self):
         first=self.doc.addObject('App::Part','First')
@@ -120,6 +144,8 @@ class AttachmentTests(unittest.TestCase):
         self.doc=App.openDocument(str(filename))
         self.doc.recompute()
         body=self.doc.getObject(name)
+        self.assertEqual(body.getTypeIdOfProperty('BasePathReference'), 'App::PropertyLinkChild')
+        self.assertEqual(body.BasePathReference.getParentGeoFeatureGroup(), body)
         self.same(world(body),before)
         body.AttachmentOffset.Base.z=10
         self.doc.recompute()

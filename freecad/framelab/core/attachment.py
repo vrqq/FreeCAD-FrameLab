@@ -1,15 +1,15 @@
-"""Native Body attachment with a cycle-free, container-local path reference.
+"""Native Body attachment with a private, Body-owned path reference.
 
-The support is a hidden sibling of the Body, never a child. It links only the
-source BasePath. Native attachment otherwise reads a referenced edge in its
-source container's coordinates, which is wrong for cross-container paths.
+The hidden support links only the source BasePath. Its attachment geometry is
+expressed in the Body's parent frame, independently of the Body's own placement,
+so cross-container paths do not create placement feedback.
 """
 import FreeCAD as App
 import Part
 
 from .feature import path_geometry_key, placement_key
 from .geometry import base_path_edge
-from .context import parent_of, scope_of, shape_to_scope
+from .context import scope_of, shape_to_scope
 from .subelements import capture_link_property, tracked_link
 
 
@@ -23,8 +23,9 @@ class PathReference:
 
     def key(self, obj):
         source, names = obj.BasePath
+        body = obj.getParentGeoFeatureGroup()
         return (source.Name, tuple(names), path_geometry_key(source, names),
-                placement_key(source.getGlobalPlacement()), placement_key(scope_of(obj)),
+                placement_key(source.getGlobalPlacement()), placement_key(scope_of(body)),
                 obj.Shape.hashCode())
 
     def mustExecute(self, obj):
@@ -39,7 +40,8 @@ class PathReference:
         try:
             source, names = obj.BasePath
             edge = base_path_edge(source, names)
-            local = edge.transformed(shape_to_scope(source, obj).toMatrix(), True)
+            body = obj.getParentGeoFeatureGroup()
+            local = edge.transformed(shape_to_scope(source, body).toMatrix(), True)
             # This helper has one stable Edge1 of its own. Carrying the source
             # element map makes attachment lose Edge1 when BasePath is retargeted.
             obj.Shape = local.Curve.toShape(local.FirstParameter, local.LastParameter)
@@ -80,13 +82,14 @@ def support_path(body):
 
 def attach_body(body, link):
     """Enable native attachment. Caller owns the transaction/recompute."""
-    reference = body.Document.addObject('Part::FeaturePython', 'BasePathReference')
+    # A binder is a non-solid Body member, so machining history never uses it
+    # as BaseFeature or Tip. The Python proxy owns its tracked path geometry.
+    reference = body.newObject('PartDesign::SubShapeBinderPython', 'BasePathReference')
+    reference.Relative = False
+    reference.BindMode = 'Frozen'
     PathReference(reference)
     reference.Label = body.Label + ' BasePath'
     reference.BasePath = tracked_link(*link, single=True)
-    parent = parent_of(body)
-    if parent:
-        parent.addObject(reference)
     reference.Proxy.execute(reference)
     if reference.ErrorMsg:
         raise ValueError(reference.ErrorMsg)
@@ -94,7 +97,7 @@ def attach_body(body, link):
         reference.Visibility = False
         reference.ViewObject.ShowInTree = False
     body.addExtension('Part::AttachExtensionPython')
-    body.addProperty('App::PropertyLink', 'BasePathReference', 'FrameLab')
+    body.addProperty('App::PropertyLinkChild', 'BasePathReference', 'FrameLab')
     body.BasePathReference = reference
     body.setEditorMode('BasePathReference', 2)
     body.AttachmentSupport = [(reference, ['Edge1'])]
@@ -108,14 +111,6 @@ def attachment_frame(body):
     reference = body.BasePathReference
     if reference is None:
         raise ValueError('BasePath attachment reference is missing')
-    # Reparenting an existing Body (e.g. Part -> Assembly) must also move its
-    # coordinate adapter. It remains a sibling, so no Body dependency is added.
-    parent, old_parent = parent_of(body), parent_of(reference)
-    if old_parent != parent:
-        if old_parent:
-            old_parent.removeObject(reference)
-        if parent:
-            parent.addObject(reference)
     if body.AttachmentSupport[0][0] != reference:
         reference.BasePath = tracked_link(*support_path(body), single=True)
         body.AttachmentSupport = [(reference, ['Edge1'])]
