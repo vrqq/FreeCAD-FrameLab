@@ -14,14 +14,21 @@ _TOOLS = {
     "Polyline": ("Polyline", "CreatePolyline"),
     "Rectangle": ("Rectangle", "CreateRectangle"),
     "Circle": ("Circle", "CreateCircle"),
+    "Circle3": ("Circle through three points", "Create3PointCircle"),
     "Arc": ("Arc by center and ends", "CreateArc"),
+    "Arc3": ("Arc through three points", "Create3PointArc"),
     "Cubic": ("Cubic Bézier", "CreateBSpline"),
 }
 SKETCH = ["SlvSketch_Create", "SlvSketch_Edit", "SlvSketch_Close",
           "SlvSketch_External", "SlvSketch_Project", "SlvSketch_Align"]
-DRAW = ["SlvSketch_" + name for name in _TOOLS] + [
+_EDIT_TOOLS = [
     "SlvSketch_Intersection", "SlvSketch_Split", "SlvSketch_Construction", "SlvSketch_Delete",
 ]
+CURVE_GROUPS = {"SlvSketch_Comp" + tool: ("SlvSketch_" + tool, "SlvSketch_" + tool + "3")
+                for tool in ("Circle", "Arc")}
+DRAW = ["SlvSketch_" + name for name in _TOOLS] + _EDIT_TOOLS
+DRAW_TOOLBAR = ["SlvSketch_Point", "SlvSketch_Line", "SlvSketch_Polyline", "SlvSketch_Rectangle",
+                *CURVE_GROUPS, "SlvSketch_Cubic", *_EDIT_TOOLS]
 
 
 def _selected():
@@ -37,7 +44,8 @@ def _create():
 
     doc = App.ActiveDocument or App.newDocument()
     view = Gui.getDocument(doc.Name).activeView()
-    container = view.getActiveObject("part") or view.getActiveObject("assembly")
+    container = (view.getActiveObject("pdbody") or view.getActiveObject("part")
+                 or view.getActiveObject("assembly"))
     obj = create(doc, container=container)
     if not Gui.getDocument(doc.Name).setEdit(obj):
         raise RuntimeError("Unable to enter SlvSketch edit mode")
@@ -51,15 +59,18 @@ def _edit():
 
 
 class Command:
-    def __init__(self, text, icon, action, *, editing=True, requires_selection=False):
+    def __init__(self, text, icon, action, *, editing=True, requires_selection=False,
+                 shortcut="", tooltip=""):
         self.text = text
         self.icon = tool_icon(icon)
         self.action = action
         self.editing = editing
         self.requires_selection = requires_selection
+        self.shortcut, self.tooltip = shortcut, tooltip or text
 
     def GetResources(self):
-        return {"MenuText": self.text, "ToolTip": self.text, "Pixmap": self.icon,
+        return {"MenuText": self.text, "ToolTip": self.tooltip, "Pixmap": self.icon,
+                "Accel": self.shortcut,
                 "CmdType": "ForEdit NoTransaction" if self.editing else "NoTransaction"}
 
     def IsActive(self):
@@ -74,12 +85,82 @@ class Command:
             return
         try:
             if self.editing:
+                if not active().ensure_panel():
+                    return
                 active().clear_trial()
             self.action()
         except Exception as error:
             if active() is not None:
                 active().report_error(error)
             App.Console.PrintError(f"SlvSketch: {tr(str(error))}\n")
+
+
+class CurveGroup:
+    def __init__(self, name):
+        self.name = name
+
+    def GetResources(self):
+        title, icon = _TOOLS[self.name.removeprefix("SlvSketch_Comp")]
+        return {"MenuText": title, "ToolTip": title, "Pixmap": tool_icon("Sketcher_" + icon),
+                "CmdType": "ForEdit"}
+
+    def GetCommands(self):
+        return CURVE_GROUPS[self.name]
+
+    def IsActive(self):
+        return active() is not None and active().doc == App.ActiveDocument
+
+
+class DimensionGroup:
+    def GetResources(self):
+        return {"MenuText": "Dimension", "ToolTip": "Dimension tools",
+                "Pixmap": tool_icon("Constraint_Dimension"), "CmdType": "ForEdit"}
+
+    def GetCommands(self):
+        return constraints.DIMENSION_COMMANDS
+
+    def IsActive(self):
+        return active() is not None and active().doc == App.ActiveDocument
+
+
+class HorizontalVerticalGroup:
+    def GetResources(self):
+        return {"MenuText": "Horizontal/Vertical Constraint",
+                "ToolTip": "Constrains the selected elements either horizontally or vertically",
+                "Pixmap": tool_icon("Constraint_HorVer"), "CmdType": "ForEdit"}
+
+    def GetCommands(self):
+        return constraints.HORVER_COMMANDS
+
+    def IsActive(self):
+        return active() is not None and active().doc == App.ActiveDocument
+
+
+def configure_group(name):
+    """Keep the automatic command as the primary action, as in Sketcher."""
+    from PySide6 import QtGui
+    actions = Gui.Command.get(name).getAction()
+    if len(actions) < 2:
+        return
+    if name == "SlvSketch_CompDimensionTools":
+        actions[1].setSeparator(True)
+        # FreeCAD retains the first resource dictionary on live upgrades.
+        for action, (suffix, (title, _, _)) in zip(actions[2:], constraints._DIMENSIONS.items()):
+            action.setText(App.Qt.translate("SlvSketch_Constrain" + suffix, title))
+    group = actions[0].actionGroup()
+    if group.property("SlvSketchConfigured"):
+        return
+
+    def reset_default(_action):
+        # PythonGroupCommand lacks GroupCommand::setRememberLast(false).
+        group.parent().setProperty("defaultAction", 0)
+        primary = Gui.getMainWindow().findChild(QtGui.QAction, name)
+        if primary is not None:
+            primary.setIcon(actions[0].icon())
+            primary.setToolTip(actions[0].toolTip())
+
+    group.triggered.connect(reset_default)
+    group.setProperty("SlvSketchConfigured", True)
 
 
 def register():
@@ -98,7 +179,9 @@ def register():
         lambda: active().viewport.align_view())
     for tool, (name, icon) in _TOOLS.items():
         add(tool, name, "Sketcher_" + icon, lambda t=tool: active().start_tool(t))
-    add("Intersection", "Intersection point of two lines", "Sketcher_Intersection",
+    for name in CURVE_GROUPS:
+        Gui.addCommand(name, CurveGroup(name))
+    add("Intersection", "Intersection point of two lines", "SlvSketch_Intersection",
         lambda: active().intersection())
     add("Split", "Split a line at a selected point", "Sketcher_Split",
         lambda: active().split())
@@ -106,4 +189,9 @@ def register():
         lambda: active().toggle_construction())
     add("Delete", "Delete selected geometry or constraints", "edit-delete",
         lambda: active().delete())
-    return constraints.register(active)
+    add("Dimension", "Dimension", "Constraint_Dimension", lambda: active().start_dimension(),
+        shortcut="D", tooltip="Constrains contextually based on the selection. The type can be changed with the M key.")
+    names = constraints.register(active)
+    Gui.addCommand("SlvSketch_CompDimensionTools", DimensionGroup())
+    Gui.addCommand("SlvSketch_CompHorVer", HorizontalVerticalGroup())
+    return ["SlvSketch_Dimension", *names]

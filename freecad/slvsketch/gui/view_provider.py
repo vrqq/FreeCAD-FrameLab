@@ -6,6 +6,12 @@ from . import ICON
 
 
 class ViewProvider:
+    def attach(self, view):
+        extension = "PartGui::ViewProviderAttachExtensionPython"
+        if not view.hasExtension(extension):
+            view.addExtension(extension)
+        view.setIgnoreOverlayIcon(True, extension)
+
     def getIcon(self):
         return ICON
 
@@ -40,3 +46,6 @@ class ViewProvider:
 
 def attach(obj):
     obj.ViewObject.Proxy = ViewProvider()
+    # Replacing the proxy of an already attached view skips its attach callback.
+    if not obj.ViewObject.hasExtension("PartGui::ViewProviderAttachExtensionPython"):
+        obj.ViewObject.Proxy.attach(obj.ViewObject)

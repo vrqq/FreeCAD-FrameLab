@@ -13,7 +13,11 @@ def tool_icon(name):
     from PySide6.QtCore import QFile
 
     path = f"icons:{name}.svg"
-    if not QFile.exists(path) and name.startswith(("Sketcher_", "Constraint_")):
+    if name.startswith("SlvSketch_") and not QFile.exists(path):
+        # The task panel and scripts can request icons before workbench startup.
+        import FreeCADGui as Gui
+        Gui.addIconPath(str(Path(ICON).with_name("icons")))
+    elif not QFile.exists(path) and name.startswith(("Sketcher_", "Constraint_")):
         # SketcherGui registers the Qt resources and the BitmapFactory search
         # paths. This does not activate its workbench or create a SketchObject.
         try:

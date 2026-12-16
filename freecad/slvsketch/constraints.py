@@ -6,6 +6,7 @@ functions here do not add equations or evaluate whether a constraint is solved.
 from __future__ import annotations
 
 import math
+from itertools import pairwise
 
 from . import slvs as s
 from .shape import index
@@ -117,6 +118,64 @@ def alignment(data, selection, reference):
     else:
         raise ValueError(tr('Unknown principal direction {0}', reference))
     return kind, prepare(data, kind, [selection[0], direction], wrkpl=0)
+
+
+def _split_selection(data, selection):
+    geo = index(data)
+    points, edges = [], []
+    for h in selection:
+        if h not in geo.entities:
+            raise ValueError('An operand is no longer in this sketch')
+        if geo.entities[h]['type'] in (s.SLVS_E_POINT_IN_2D, s.SLVS_E_POINT_IN_3D):
+            points.append(h)
+        else:
+            edges.append(h)
+    return geo, points, edges
+
+
+def coincident(data, selection, wrkpl=0):
+    """Resolve the unified Coincident tool while preserving native record types."""
+    geo, points, edges = _split_selection(data, selection)
+    if not points and edges and all(geo.entities[h]['type'] in
+            (s.SLVS_E_CIRCLE, s.SLVS_E_ARC_OF_CIRCLE) for h in edges):
+        points = [geo.entities[h]['point'][0] for h in edges]
+        edges = []
+    if len(points) >= 2 and not edges:
+        kind = s.SLVS_C_POINTS_COINCIDENT
+        pairs = [(points[0], h) for h in points[1:]]
+    elif (points and edges and (len(points) == 1 or len(edges) == 1)
+          and all(geo.entities[h]['type'] == s.SLVS_E_LINE_SEGMENT for h in edges)):
+        kind = s.SLVS_C_PT_ON_LINE
+        pairs = [(p, line) for p in points for line in edges]
+    else:
+        raise ValueError(tr("Select points to join, a point and a line, or circles and arcs to make concentric."))
+    return [(kind, prepare(data, kind, pair, wrkpl)) for pair in pairs]
+
+
+def horizontal_vertical(data, selection, plane, kind=None):
+    """Choose U or V independently for each line or consecutive point pair."""
+    geo, points, lines = _split_selection(data, selection)
+    if (any(geo.entities[h]['type'] != s.SLVS_E_LINE_SEGMENT for h in lines)
+            or (not lines and len(points) < 2)):
+        raise ValueError(tr("Select line segments or at least two points."))
+    if kind not in (None, s.SLVS_C_HORIZONTAL, s.SLVS_C_VERTICAL):
+        raise ValueError(tr("Choose Horizontal or Vertical."))
+    _, u, v = geo.frame(plane)
+    result = []
+    # Sketcher gives selected segments precedence over point alignment.
+    for operands in ([(h,) for h in lines] if lines else pairwise(points)):
+        if all(geo.entities[h]['group'] == 1 for h in operands):
+            raise ValueError(tr("Select editable sketch geometry."))
+        direction = kind
+        if direction is None:
+            a, b = geo.entities[operands[0]]['point'][:2] if lines else operands
+            delta = tuple(y - x for x, y in zip(geo.point(a), geo.point(b)))
+            du, dv = (abs(sum(x*y for x, y in zip(delta, axis))) for axis in (u, v))
+            if max(du, dv) < 1e-9:
+                raise ValueError(tr("The selected direction has zero length in this projection"))
+            direction = s.SLVS_C_HORIZONTAL if du > dv else s.SLVS_C_VERTICAL
+        result.append((direction, prepare(data, direction, operands, plane)))
+    return result
 
 
 def prepare(data, kind, selection, wrkpl=0, valA=None, other=False, other2=False):

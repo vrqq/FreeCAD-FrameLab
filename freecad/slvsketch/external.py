@@ -9,7 +9,11 @@ from .i18n import tr
 
 
 class Unsupported(ValueError):
-    """A new selection can be skipped. A broken committed dependency must fail."""
+    """A selection that cannot be represented exactly."""
+
+
+class MissingReference(ValueError):
+    """A missing source can retain its last successfully solved fixed records."""
 
 
 def _parent_pose(obj):
@@ -66,7 +70,7 @@ def on_change(proxy, obj, prop):
     proxy._previous_reference = None
     current = getattr(obj, prop, None)
     if not current or current[0] is None:
-        return  # Removed source. Retain the broken dependency for repair.
+        return  # The next recompute freezes the last fixed coordinates.
     source, names = current
     try:
         if len(names) != 1:
@@ -87,10 +91,10 @@ def on_change(proxy, obj, prop):
 
 def _selected(source, name, transform):
     if not name or "?" in name:
-        raise ValueError(tr('Missing external subelement {0}.{1}', source.Name, name))
+        raise MissingReference(tr('Missing external subelement {0}.{1}', source.Name, name))
     resolved = source.getSubObject(name, retType=2, matrix=transform.toMatrix())
     if not resolved:
-        raise ValueError(tr('Missing external subelement {0}.{1}', source.Name, name))
+        raise MissingReference(tr('Missing external subelement {0}.{1}', source.Name, name))
     owner, _, selected = resolved
     # An invalid feature can retain its previous Part shape. Do not read that
     # cached result into an apparently valid dependent sketch.
@@ -99,7 +103,7 @@ def _selected(source, name, transform):
                                        or getattr(dependency, "ErrorMsg", "")):
             raise ValueError(tr('Invalid external geometry in {0}', dependency.Name))
     if selected is None or (isinstance(selected, Part.Shape) and selected.isNull()):
-        raise ValueError(tr('Missing external subelement {0}.{1}', source.Name, name))
+        raise MissingReference(tr('Missing external subelement {0}.{1}', source.Name, name))
     return selected
 
 
@@ -111,6 +115,13 @@ def _projection(data, project):
         raise ValueError("Project external geometry onto a fixed workplane")
     origin, u, v = geo.frame(project)
     return App.Vector(*origin), App.Vector(*u).cross(App.Vector(*v))
+
+
+def preview(obj, data, source, name):
+    """Append one transient Dimension pick with no property or document edit."""
+    root, sub = _reference(obj, source, name)
+    selected = _selected(root, sub, _relative(obj, root))
+    return _import(data, selected, None)
 
 
 def _import(data, selected, plane):
@@ -192,7 +203,8 @@ def add(obj, data, source, names, *, project=0):
             raise ValueError(tr('Property {0} is already in use', prop))
         obj.addProperty("App::PropertyLinkSubGlobal", prop, "References", "External geometry")
         setattr(obj, prop, (root, [sub]))
-        data["items"][-1].update(link=prop, project=project, pose=list(pose.toMatrix().A))
+        data["items"][-1].update(link=prop, project=project, pose=list(pose.toMatrix().A),
+                                 source=f"{root.Name}.{sub}")
         handles.append(handle)
     if skipped:
         App.Console.PrintWarning(tr("SlvSketch skipped {0}", ", ".join(skipped)) + "\n")
@@ -202,17 +214,24 @@ def add(obj, data, source, names, *, project=0):
 def _link(obj, item):
     link = getattr(obj, item["link"], None)
     if not link or link[0] is None or len(link[1]) != 1:
-        raise ValueError(tr('Missing reference {0}', item['link']))
+        raise MissingReference(tr('Missing reference {0}', item['link']))
     return link[0], link[1][0]
 
 
 def changed(obj, data):
     """Moving an App::Part does not touch the referenced child or the sketch."""
     for item in data["items"]:
-        if item.get("link"):
+        if not item.get("link"):
+            continue
+        try:
             source, _ = _link(obj, item)
-            if list(_relative(obj, source).toMatrix().A) != item["pose"]:
+        except MissingReference:
+            if not item.get("frozen"):
                 return True
+            continue
+        # A source or LinkSub edit touches the sketch even while frozen.
+        if not item.get("frozen") and list(_relative(obj, source).toMatrix().A) != item["pose"]:
+            return True
     return False
 
 
@@ -229,9 +248,15 @@ def refresh(obj, data):
             records.refresh_workplanes(data, item)
         if not item.get("link"):
             continue
-        source, name = _link(obj, item)
-        pose = _relative(obj, source)
-        selected = _selected(source, name, pose)
+        try:
+            source, name = _link(obj, item)
+            pose = _relative(obj, source)
+            selected = _selected(source, name, pose)
+        except MissingReference:
+            # Keep group 1 parameters, handles and all incident constraints.
+            # The normal solve below the refresh decides feasibility.
+            item["frozen"] = True
+            continue
         plane = _projection(data, item["project"])
         trial = dict(items=[], entities=[], params=[], next=dict(entities=1, params=1))
         try:
@@ -244,6 +269,8 @@ def refresh(obj, data):
         handles = (h for e in old for h in e.get("param", ()))
         for ph, value in zip(handles, trial["params"], strict=True):
             params[ph]["val"] = value["val"]
+        item.pop("frozen", None)
+        item["source"] = f"{source.Name}.{name}"
         item["pose"] = list(pose.toMatrix().A)
 
 

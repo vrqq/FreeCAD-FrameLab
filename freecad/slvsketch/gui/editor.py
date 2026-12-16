@@ -6,9 +6,9 @@ import FreeCAD as App
 import FreeCADGui as Gui
 from PySide6 import QtCore, QtWidgets
 
-from .. import shape
+from .. import preferences, shape
 from ..i18n import tr
-from . import constraints
+from . import constraints, curves
 from .interaction import Viewport
 from .task_panel import TaskPanel
 
@@ -21,6 +21,8 @@ _STEPS = {
     "Rectangle": ("corner", "opposite corner"),
     "Circle": ("center", "radius point"),
     "Arc": ("center", "start", "end"),
+    "Circle3": ("first point", "second point", "third point"),
+    "Arc3": ("start", "end", "third point"),
     "Cubic": ("start", "first control point", "second control point", "end"),
 }
 
@@ -53,10 +55,12 @@ class Editor:
         self.obj, self.doc = obj, obj.Document
         self.gui_doc = Gui.getDocument(self.doc.Name)
         self.tool = self.viewport = self.panel = None
+        self.dimension = None
         self.points = []
         self._snaps = []
         self.selection, self.selected_constraints = [], []
         self.construction = False
+        self.projected = False
         self._selection = _native_selection(self.doc)
         self._observing = False
         self._pending = False
@@ -72,7 +76,18 @@ class Editor:
 
     @property
     def constraint_plane(self):
-        return self.viewport.plane if self.panel.projected.isChecked() else 0
+        return self.viewport.plane if self.projected is not False else 0
+
+    def constraint_frame(self, kind, fields):
+        """Keep actual point/line contact unless projection was explicitly selected."""
+        from .. import slvs
+        if kind != slvs.SLVS_C_PT_ON_LINE or self.projected is not None:
+            return self.constraint_plane
+        entities = self.viewport.scene.geo.entities
+        line = entities[fields["entityA"]]
+        pts = (fields["ptA"], *line["point"][:2])
+        plane = entities[pts[0]].get("wrkpl", 0)
+        return plane if all(entities[h].get("wrkpl", 0) == plane for h in pts) else 0
 
     @property
     def failed_constraints(self):
@@ -84,12 +99,13 @@ class Editor:
         self._rejected_records = None
         self._rejected_handles.clear()
         self.message("")
-        self.panel.show_status()
+        if self.ensure_panel():
+            self.panel.show_status()
         self.viewport.refresh()
 
     def report_error(self, error):
         """Keep rejected operations out of the document and its undo history."""
-        if not self.panel or not self.panel.form:
+        if not self.ensure_panel():
             return
         self.clear_trial()
         self._rejected_records = self.obj.Records
@@ -108,9 +124,8 @@ class Editor:
         self._display = switch.whichChild.getValue()
         switch.whichChild.setValue(-1)
         self.viewport = Viewport(self)
-        self.panel = TaskPanel(self)
         self.viewport.start()
-        Gui.Control.showDialog(self.panel, self.gui_doc)
+        self._show_panel()
         App.addDocumentObserver(self)
         self._observing = True
         self._mdi = Gui.getMainWindow().findChild(QtWidgets.QMdiArea)
@@ -118,6 +133,32 @@ class Editor:
             self._mdi.subWindowActivated.connect(self._view_activated)
         self.refresh()
         self.message("Choose a drawing tool or select geometry. Ctrl-click to add an operand.")
+
+    def _show_panel(self):
+        self.panel = TaskPanel(self)
+        self.panel.form.destroyed.connect(self._panel_destroyed)
+        Gui.Control.showDialog(self.panel, self.gui_doc)
+
+    def _panel_destroyed(self, *_):
+        # FreeCAD can close the task dialog independently of the 3D edit.
+        # Let its native teardown finish before asking for another dialog.
+        if active() is self:
+            QtCore.QTimer.singleShot(0, self.ensure_panel)
+
+    def ensure_panel(self):
+        if self.panel is not None and self.panel.form is not None:
+            return True
+        if (active() is not self or self.doc != App.ActiveDocument
+                or Gui.Control.activeDialog(self.gui_doc)):
+            return False
+        editing = self.gui_doc.getInEdit()
+        if editing is None or editing.Object != self.obj:
+            return False
+        self._show_panel()
+        self.panel.refresh(self.data)
+        self.panel.sync_selection()
+        self.refresh_hint()
+        return True
 
     def finish(self):
         if active() is self:
@@ -141,6 +182,9 @@ class Editor:
         if self._mdi is not None:
             self._mdi.subWindowActivated.disconnect(self._view_activated)
         try:
+            if self.dimension is not None:
+                self.dimension.close()
+                self.dimension = None
             if self.viewport is not None:
                 self.viewport.close()
         finally:
@@ -184,20 +228,29 @@ class Editor:
         self._pending = False
         if self._rejected_records is not None and self.obj.Records != self._rejected_records:
             self.clear_trial()
+        if self.dimension is not None and self.dimension.staged is not None:
+            # A recompute may have changed a picked source or reassigned handles.
+            self.dimension.escape()
         data = self.data
         for selected, field in ((self.selection, "entities"), (self.selected_constraints, "constraints")):
             current = {record["h"] for record in data[field]}
+            if field == "constraints":
+                current.update(data["measurements"])
             selected[:] = [h for h in selected if h in current]
             if field == "entities" and any(h and h not in current for h in self._snaps):
                 self.cancel()
         self.obj.ViewObject.SwitchNode.whichChild.setValue(-1)
         self.viewport.refresh(data)
-        self.panel.refresh(data)
+        if self.ensure_panel():
+            self.panel.refresh(data)
         self._sync_selection()
+        if self.dimension is not None:
+            self.dimension.camera_changed()
 
     def _sync_selection(self):
         self.viewport.set_selection(self.selection, self.selected_constraints)
-        self.panel.sync_selection()
+        if self.ensure_panel():
+            self.panel.sync_selection()
 
     def _select(self, target, handle, ctrl):
         self.clear_trial()
@@ -219,6 +272,9 @@ class Editor:
 
     def edit_dimension(self, handle):
         self.clear_trial()
+        if isinstance(handle, str):
+            self.message("Reference dimensions are read-only.")
+            return False
         return constraints.edit(self, handle)
 
     def message(self, text, *args):
@@ -232,18 +288,48 @@ class Editor:
             self.panel.hint.setText(tr(text, *values))
 
     def mode_changed(self):
-        self.panel.projected.setChecked(self.viewport.mode == "In Workplane")
+        # None is automatic. A drawing plane alone does not request projected contact.
+        self.projected = None if self.viewport.mode == "In Workplane" else False
+        if self.ensure_panel():
+            self.panel.sync_projection()
         self.cancel()
+
+    def start_dimension(self, mode=None):
+        from .dimension import DimensionTool
+        self.cancel()
+        self.selected_constraints.clear()
+        self.tool = "Dimension"
+        self.viewport.set_tool(self.tool)
+        try:
+            self.dimension = DimensionTool(self, mode)
+        except Exception:
+            self.cancel()
+            raise
+
+    def escape(self):
+        """Cancel a pick/operation first. Only an idle Esc may leave editing."""
+        if self.dimension is not None and self.dimension.escape():
+            return
+        if self.tool or self.viewport.axis:
+            self.cancel()
+        elif preferences.leave_with_escape():
+            self.finish()
+        else:
+            self.select(0)
 
     def start_tool(self, tool):
         self.cancel()
         self.select(0)
         self.tool = tool
         self.viewport.set_tool(tool)
+        self.panel.sync_curve()
         self._prompt()
 
     def cancel(self):
         self.clear_trial()
+        if self.dimension is not None:
+            self.dimension.close()
+            self.dimension = None
         if self.tool in ("External", "Project"):
             # A canceled import must not become a preselection for the next command.
             Gui.Selection.clearSelection(self.doc.Name)
@@ -253,12 +339,15 @@ class Editor:
         self.viewport.clear_axis()
         self.viewport.set_preview()
         self.viewport.set_tool(None)
-        self.panel.import_button.hide()
+        if self.ensure_panel():
+            self.panel.sync_import()
+            self.panel.sync_curve()
         self.message("Select geometry or start a drawing tool.")
 
     def _prompt(self):
         stage = _STEPS[self.tool][len(self.points)]
-        self.message("{0} · Choose {1}. X/Y/Z locks direction. Esc ends the tool.", self.tool, stage)
+        self.message("{0} · Choose {1}. X/Y/Z locks direction. Esc ends the tool.",
+                     self.tool.removesuffix("3"), stage)
 
     def moved(self, point, snap=None):
         if self.tool in _STEPS:
@@ -268,6 +357,9 @@ class Editor:
         if self.tool not in _STEPS:
             return
         self.clear_trial()
+        if self.tool in curves.TOOLS and len(self.points) == 1 and math.dist(point, self.points[0]) < 1e-7:
+            self.message("Choose a point away from the first point.")
+            return
         self.points.append(tuple(point))
         self._snaps.append(snap)
         if self.tool == "Polyline" and snap and self.viewport.mode == "Free 3D":
@@ -291,30 +383,36 @@ class Editor:
             self._snaps.append(last)
         self.viewport.set_preview()
         self.refresh()
+        if self.tool in curves.TOOLS and not App.ParamGet(
+                "User parameter:BaseApp/Preferences/Mod/Sketcher").GetBool("ContinuousCreationMode", True):
+            self.cancel()
+            return
         self._prompt()
 
     def _draw(self):
         proxy = self.obj.Proxy
         args = [h or pt for pt, h in zip(self.points, self._snaps)]
         plane = self.viewport.plane if self.viewport.mode == "In Workplane" else 0
-        _, u, v = self.viewport.drawing_frame
-        with proxy.batch("SlvSketch " + tr(self.tool)):
-            if self.tool in ("Arc", "Rectangle"):
+        with proxy.batch("SlvSketch " + tr(self.tool.removesuffix("3"))):
+            if self.tool in ("Arc", "Arc3", "Rectangle"):
                 plane = self.viewport.plane
             options = dict(wrkpl=plane, construction=self.construction)
-            if self.tool == "Point":
-                return proxy.add_point(*args, **options)
             if self.tool in ("Line", "Polyline"):
-                return proxy.add_line(*args, **options)
-            if self.tool == "Rectangle":
-                return proxy.add_rectangle(*args, **options)
-            if self.tool == "Circle":
-                return proxy.add_circle(args[0], math.dist(*self.points), u=u, v=v, **options)
-            if self.tool == "Arc":
-                return proxy.add_arc(*args, **options)
-            if self.tool == "Cubic":
+                line = proxy.add_line(*args, **options)
+                self.viewport.hints.apply_line(proxy, line)
+                return line
+            if self.tool == "Point":
+                result = proxy.add_point(*args, **options)
+            elif self.tool == "Rectangle":
+                result = proxy.add_rectangle(*args, **options)
+            elif self.tool in curves.TOOLS:
+                result = curves.add(self, args, options)
+            elif self.tool == "Cubic":
                 return proxy.add_cubic(args, **options)
-            raise ValueError("Unknown drawing tool")
+            else:
+                raise ValueError("Unknown drawing tool")
+            self.viewport.hints.apply_shape(proxy, result)
+            return result
 
     def intersection(self):
         if len(self.selection) != 2:
@@ -355,8 +453,18 @@ class Editor:
 
     def external(self, project=False):
         """Allow native subelement selection while the preview is active."""
-        selected = [(source, names) for source, names in _native_selection(self.doc)
-                    if source != self.obj and names]
+        selected = []
+        for source, names in _native_selection(self.doc):
+            if source == self.obj:
+                continue
+            if not names:
+                # Tree selection of a standalone Part point or edge supplies
+                # only the object. Never guess a subelement of a compound.
+                part = getattr(source, "Shape", None)
+                if part is None or part.isNull() or part.ShapeType not in ("Vertex", "Edge"):
+                    continue
+                names = [part.ShapeType + "1"]
+            selected.append((source, names))
         if not selected:
             self.start_external(project)
             return
@@ -382,5 +490,5 @@ class Editor:
         self.select(0)
         self.tool = "Project" if project else "External"
         self.viewport.set_tool(self.tool)
-        self.panel.import_button.show()
+        self.panel.sync_import()
         self.message("Select external vertices, edges or a planar face, then click Import selection.")

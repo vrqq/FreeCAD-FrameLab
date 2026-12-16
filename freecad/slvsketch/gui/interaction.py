@@ -4,10 +4,10 @@ import math
 
 import FreeCAD as App
 import FreeCADGui as Gui
-from PySide6 import QtCore
+from PySide6 import QtCore, QtWidgets
 from pivy import coin
 
-from . import rendering, workplane
+from . import inspection, rendering, workplane
 from .. import shape
 from ..i18n import tr
 
@@ -75,7 +75,13 @@ class Viewport(QtCore.QObject):
         super().__init__()
         self.editor = editor
         self.view = Gui.getDocument(editor.obj.Document.Name).activeView()
-        self.graphics = self.view.graphicsView()
+        # FreeCAD 26.3's graphicsView() wrapper can retain a stale C++ address
+        # when a document is closed and another viewer reuses its allocation.
+        # Let Qt own the active MDI child's wrapper for the lifetime of the view.
+        mdi = Gui.getMainWindow().findChild(QtWidgets.QMdiArea)
+        window = mdi.activeSubWindow() if mdi and editor.doc == App.ActiveDocument else None
+        views = window.findChildren(QtWidgets.QGraphicsView) if window else []
+        self.graphics = views[0] if len(views) == 1 else self.view.graphicsView()
         self.widget = self.graphics.viewport()
         self.mode, self.plane = "Free 3D", editor.data["planes"]["XY"]
         self.drawing_frame = shape.frame(editor.data, self.plane)
@@ -84,7 +90,7 @@ class Viewport(QtCore.QObject):
         self.scene = self._camera = self._hover = None
         self.overrides = {}
         self.timer = QtCore.QTimer(self)
-        self.timer.setInterval(40)
+        self.timer.setInterval(250)  # Fallback for viewer changes without a paint event.
         self.timer.timeout.connect(self._sync_camera)
 
     def start(self):
@@ -94,6 +100,8 @@ class Viewport(QtCore.QObject):
         self.tracking = self.widget.hasMouseTracking()
         self.labels = rendering.Annotations(self.widget)
         self.selector = workplane.Selector(self)
+        from .hints import DrawingHints
+        self.hints = DrawingHints(self)
         try:
             self.refresh()
             self.selector.show()
@@ -109,6 +117,7 @@ class Viewport(QtCore.QObject):
         self.timer.stop()
         if self.scene is None:
             return
+        self.hints.close()
         self.scene.close()
         self.scene = None
         for obj in (self.widget, self.graphics):
@@ -170,6 +179,7 @@ class Viewport(QtCore.QObject):
                 self._translation = None
                 self.drawing_frame = self.scene.geo.frame(self.plane)
             self.tool, self.press = tool, None
+            self.hints.set_tool(tool)
             self.set_preview()
             self.clear_axis()
 
@@ -178,11 +188,21 @@ class Viewport(QtCore.QObject):
             self.scene.preview(points)
 
     def preview(self, tool, points, xyz):
-        self.set_preview(rendering.preview_path(tool, points, xyz, self.drawing_frame))
+        path = rendering.preview_path(tool, points, xyz, self.drawing_frame, self.hints.sweep)
+        guides = []
+        if tool == "Arc" and len(points) == 2:
+            center = App.Vector(points[0])
+            for tip in (path[0], path[-1]):
+                guides.append((center, center + (App.Vector(tip)-center)*.8))
+        elif tool in ("Circle3", "Arc3") and len(points) == 1:
+            guides.append((points[0], xyz))
+        self.scene.preview(path, guides)
 
     def refresh(self, data=None):
         if self.scene is None:
             return
+        if data is None and self.editor.dimension:
+            data = self.editor.dimension.staged
         self.data = self.editor.data if data is None else data
         self.failed = self.editor.failed_constraints
         self.scene.rebuild(self.data, _placement(self.editor.obj), self.selection,
@@ -213,6 +233,8 @@ class Viewport(QtCore.QObject):
         if not force and state == self._camera:
             return
         self._camera = state
+        if not self.tool and not self.press:
+            self.hints.inspect()
         w, h = state[1]
         self.height = h
         self.scale = w / max(self.widget.width(), 1) or 1.
@@ -237,6 +259,9 @@ class Viewport(QtCore.QObject):
             return QtCore.QPointF((w/2 + (u-.5)*span) / self.scale,
                                    (h/2 - 1 - (v-.5)*span) / self.scale)
 
+        self.project = project
+        self._label_view = volume, w, h, self.scale
+        self.labels.axes = rendering.project_axes(volume, self.scene.placement, w, h, self.scale)
         self.points = {h: q for h, p in self.scene.points.items() if (q := project(p)) is not None}
         # Never create a pickable segment joining opposite sides of the eye plane.
         self.paths = {}
@@ -245,14 +270,24 @@ class Viewport(QtCore.QObject):
             if None not in projected:
                 self.paths[handle] = projected
         self.anchors = {h: q for h, p in self.scene.anchors.items() if (q := project(p)) is not None}
-        self._label_layout()
+        self._label_layout(camera_motion=not force)
+        if not force and self.editor.dimension is not None:
+            self.editor.dimension.camera_changed()
 
     def _in_front(self, point):
         return self.eye is None or self.forward.dot(App.Vector(point) - self.eye) > 1e-7
 
-    def _label_layout(self):
+    def _label_layout(self, camera_motion=False):
+        offsets = self.overrides
+        if camera_motion:
+            # Preserve the resolved label rows during navigation. Re-running
+            # collision placement on each frame makes neighboring tags jump.
+            offsets = {key: (rect.center() - center).toTuple()
+                       for key, (rect, _, _, center, _) in self.labels.labels.items()}
+            offsets.update(self.overrides)
         self.labels.layout_labels(self.data, self.points | self.anchors, self.paths, self.constraints,
-                                  self.failed, self.overrides)
+                                  self.failed, offsets, project=self.project)
+        self.scene.tags.sync(self.labels.labels, *self._label_view, self.labels.font())
 
     def _highlight(self, h):
         if h != self._hover:
@@ -267,7 +302,7 @@ class Viewport(QtCore.QObject):
             distance, _, point = min(choices)
             if distance <= 9**2:
                 return point
-        if self.tool:
+        if self.tool and self.tool != "Dimension":
             return 0
         hit, best = 0, 6**2
         for h, path in self.paths.items():
@@ -278,7 +313,7 @@ class Viewport(QtCore.QObject):
         return hit
 
     def _bound_drawing(self):
-        return self.mode == "In Workplane" or self.tool in ("Rectangle", "Arc")
+        return self.mode == "In Workplane" or self.tool in ("Rectangle", "Arc", "Arc3")
 
     def _position(self, pos, frame=None):
         x, y = round(pos.x()*self.scale), self.height - 1 - round(pos.y()*self.scale)
@@ -316,13 +351,19 @@ class Viewport(QtCore.QObject):
         if event.modifiers() & (_Q.ControlModifier | _Q.AltModifier | _Q.MetaModifier):
             return False
         if key == _Q.Key_Escape:
+            if event.isAutoRepeat():
+                return True
             if self.press is not None:
                 self.press = None
                 self.overrides.clear()
                 self.clear_axis()
                 self.refresh()
             else:
-                self.editor.cancel()
+                self.editor.escape()
+        elif key == _Q.Key_D and not event.isAutoRepeat():
+            self.editor.start_dimension()
+        elif key == _Q.Key_M and self.editor.dimension is not None:
+            self.editor.dimension.cycle()
         elif self.tool in ("External", "Project"):
             return False
         elif key in (_Q.Key_Delete, _Q.Key_Backspace):
@@ -342,20 +383,29 @@ class Viewport(QtCore.QObject):
 
     def _on_press(self, pos, event):
         ctrl = bool(event.modifiers() & (_Q.ControlModifier | _Q.MetaModifier))
-        label = 0 if self.tool else self.labels.hit(pos)
+        self.hints.inspect()
+        label = 0 if self.tool else self.labels.hit_key(pos)
         if label:
             rect, _, _, center, _ = self.labels.labels[label]
             self.press = dict(label=label, start=pos, offset=rect.center()-center, moved=False)
-            self.editor.select_constraint(label, ctrl=ctrl)
+            handle = label[0] if isinstance(label, tuple) else label
+            inspection.log_pick(self.editor, "C", handle)
+            self.editor.select_constraint(handle, ctrl=ctrl)
             return
         handle = self._pick(pos)
+        if handle:
+            inspection.log_pick(self.editor, "E", handle)
+        if self.editor.dimension is not None:
+            self.press = {"dimension": self.editor.dimension}
+            return
         self.press = dict(start=pos, handle=handle, moved=False)
         if self.tool:
-            xyz, snap = self._drawing_point(pos, handle)
+            xyz, snap = self.hints.track(pos, *self._drawing_point(pos, handle))
             if xyz is None:
                 self.editor.message("No visible intersection. Rotate the view or align to the plane.")
                 return
             self.editor.clicked(xyz, snap)
+            self.hints.advance()
             self.clear_axis()
             return
         if handle in self.scene.points and self.scene.geo.entities[handle]["group"] == 2:
@@ -365,14 +415,33 @@ class Viewport(QtCore.QObject):
             self.press["frame"] = (self.scene.points[handle], *frame[1:])
             self.press["bound"] = bool(wp)
         self.editor.select(handle, ctrl=ctrl)
+        if handle in self.editor.selection:
+            self.hints.inspect(pos, handle)
 
     def _motion(self, pos, finish):
         press = self.press
+        if press and "dimension" in press:
+            tool = press["dimension"]
+            handle = self._pick(pos)
+            if finish:
+                self.press = None
+                if not handle:
+                    xy = round(pos.x()*self.scale), self.height - 1 - round(pos.y()*self.scale)
+                    if tool.pick_external(pos, self.view.getObjectInfo(xy)):
+                        return
+                tool.click(pos, handle)
+            else:
+                tool.hover(pos, handle)
+            return
         if press is None:
             if not finish:
                 handle = self._pick(pos)
-                if self.tool:
-                    xyz, snap = self._drawing_point(pos, handle)
+                if self.editor.dimension is not None:
+                    self._highlight(handle)
+                    self.hints.track(pos, None, None)
+                    self.editor.dimension.hover(pos, handle)
+                elif self.tool:
+                    xyz, snap = self.hints.track(pos, *self._drawing_point(pos, handle))
                     self._highlight(snap)
                     if xyz is not None:
                         self.editor.moved(xyz, snap)
@@ -392,13 +461,15 @@ class Viewport(QtCore.QObject):
             self.overrides[h] = offset.x(), offset.y()
             self._label_layout()
             if finish:
-                self.editor.obj.Proxy.set_label_offset(h, self.overrides.pop(h))
+                handle, operand = h if isinstance(h, tuple) else (h, None)
+                self.editor.obj.Proxy.set_label_offset(handle, self.overrides.pop(h), operand=operand)
                 self.editor.refresh()
         elif "frame" in press:
             if press["bound"] and self.axis:
                 _check_axis(press["frame"], self.axis)
             xyz = self._position(pos, press["frame"])
             if xyz is None:
+                self.hints.inspect()
                 self.editor.message("No visible intersection for this drag. Rotate the view.")
                 if finish:
                     self.refresh()
@@ -413,12 +484,27 @@ class Viewport(QtCore.QObject):
                 preview = self.editor.obj.Proxy.preview_move(h, xyz)
                 self.editor.clear_trial()
                 self.refresh(preview)
+            self.hints.inspect(pos, h)
 
     def eventFilter(self, watched, event):
         if self.scene is None:
             return False
         kind = event.type()
         try:
+            # Native ViewProvider::eventCallback posts resetEdit() on release.
+            # Consume it even after a canceled tool or a dismissed dialog.
+            if kind == _E.KeyRelease and event.key() == _Q.Key_Escape:
+                event.accept()
+                return True
+            if kind in (_E.ShortcutOverride, _E.KeyPress) and self.hints.key(event):
+                event.accept()
+                return True
+            if kind == _E.ShortcutOverride and not event.modifiers() and (
+                event.key() == _Q.Key_D or
+                (event.key() == _Q.Key_M and self.editor.dimension is not None)
+            ):
+                event.accept()
+                return True
             if kind == _E.ShortcutOverride and event.key() in (
                     _Q.Key_Escape, _Q.Key_Delete, _Q.Key_Backspace, _Q.Key_X, _Q.Key_Y, _Q.Key_Z):
                 if not event.modifiers() and (event.key() == _Q.Key_Escape
@@ -429,6 +515,13 @@ class Viewport(QtCore.QObject):
                 return self._key(event)
             if watched is not self.widget:
                 return False
+            if kind == _E.Paint:
+                # Project before FreeCAD renders this frame, including trackpad
+                # navigation and animated views that emit no mouse moves.
+                self._sync_camera()
+                return False
+            if kind == _E.Leave:
+                self.hints.hide()
             if kind == _E.Resize:
                 self.labels.setGeometry(self.widget.rect())
                 self.selector.reposition()
@@ -439,6 +532,7 @@ class Viewport(QtCore.QObject):
                 return False
             pos = event.position()
             if self.press is None and workplane.cube_rect(self.widget).contains(pos.toPoint()):
+                self.hints.hide()
                 return False
             if event.buttons() & (_Q.MiddleButton | _Q.RightButton):
                 return False
@@ -449,6 +543,8 @@ class Viewport(QtCore.QObject):
                 return False
             self._sync_camera()
             if kind == _E.MouseButtonDblClick:
+                if self.tool:
+                    return True
                 label = self.labels.hit(pos)
                 if label:
                     self.editor.edit_dimension(label)
@@ -457,7 +553,7 @@ class Viewport(QtCore.QObject):
             elif self.press is not None:
                 self._motion(pos, True)
             else:
-                return False
+                return self.tool == "Dimension"
             return True
         except Exception as exc:
             if kind == _E.MouseButtonRelease:

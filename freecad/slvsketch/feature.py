@@ -12,8 +12,9 @@ import re
 
 import FreeCAD as App
 
-from . import external, records, shape, slvs, topology
+from . import attachment, external, records, shape, slvs, topology
 from .i18n import tr
+from . import dimensions
 
 _VERSION = 1
 _STATUS = {
@@ -114,6 +115,7 @@ def _solve(data, dragged=(), diagnose=True):
     initial = {str(p["h"]): p["val"] for p in params if p["val"] != result.values[p["h"]]}
     for p in data["params"]:
         p["val"] = result.values[p["h"]]
+    dimensions.check_sweeps(data)
     if diagnose and (initial or dragged):
         relevant = set(map(int, initial)) | dragged
         keys = [key for key, _ in _seed_keys(data, relevant)]
@@ -132,7 +134,13 @@ def _add_quantity(obj, name, kind, label, output=False):
         obj.setEditorMode(name, 1)
 
 
-def _measure(index, spec):
+def _measure(index, spec, data=None):
+    if spec["kind"] == "dimension":
+        from .constraints import initial_value
+        spec["value"] = (dimensions.arc_sweep(index, spec["fields"])
+                         if spec["mode"] == "arc_angle"
+                         else initial_value(data, spec["type"], spec["fields"]))
+        return dimensions.display_value(spec["mode"], spec["value"])
     points = [App.Vector(*index.point(h)) for h in spec["points"]]
     if spec["kind"] == "angle":
         a, b, c = points
@@ -180,6 +188,7 @@ class Sketch:
 
     def onDocumentRestored(self, obj):
         self._reset(obj)
+        attachment.ensure(obj)
         if App.GuiUp and obj.ViewObject is not None and obj.ViewObject.Proxy is None:
             from .gui.view_provider import attach
             attach(obj)
@@ -193,11 +202,15 @@ class Sketch:
             return not bool(obj.ErrorMsg)
 
     def onBeforeChange(self, obj, prop):
-        if prop.startswith("External"):
+        if prop == "AttachmentSupport":
+            attachment.before_change(self, obj)
+        elif prop.startswith("External"):
             external.before_change(self, obj, prop)
 
     def onChanged(self, obj, prop):
-        if prop.startswith("External"):
+        if prop == "AttachmentSupport":
+            attachment.on_change(self, obj)
+        elif prop.startswith("External"):
             external.on_change(self, obj, prop)
 
     def data(self):
@@ -219,12 +232,14 @@ class Sketch:
         return records.endpoints(self.data(), h)
 
     def _inputs(self, data):
+        attachment.position(self._obj)
         external.refresh(self._obj, data)
         for c in data["constraints"]:
             name = data["dimensions"].get(str(c["h"]))
             if name:
                 v = getattr(self._obj, name)
-                c["valA"] = float(getattr(v, "Value", v))
+                mode = data.get("dimension_modes", {}).get(str(c["h"]))
+                c["valA"] = dimensions.native_value(mode, float(getattr(v, "Value", v)))
 
     @contextmanager
     def batch(self, label="Edit SlvSketch"):
@@ -271,7 +286,7 @@ class Sketch:
                 built = shape.build(data)
             part, mapping = built
             index = shape.index(data)
-            outputs = {name: _measure(index, spec)
+            outputs = {name: _measure(index, spec, data)
                        for name, spec in data["measurements"].items()}
             topology.publish(obj, part, mapping, data["aliases"])
             encoded = _encode(data)
@@ -320,8 +335,11 @@ class Sketch:
 
     def _reserve_handles(self):
         # A new branch after Undo must not reuse the discarded branch's IDs.
+        self._reserve(self._draft)
+
+    def _reserve(self, data):
         for kind, n in self._high_water.items():
-            self._draft["next"][kind] = max(n, self._draft["next"][kind])
+            data["next"][kind] = max(n, data["next"][kind])
 
     def add_point(self, xyz, **options):
         return self._add(records.add_point, xyz, **options)
@@ -362,14 +380,31 @@ class Sketch:
             if name and "valA" in fields:
                 if name in dict(self._obj.ExpressionEngine):
                     raise ValueError(tr("Edit the expression on {0} instead", name))
-                setattr(self._obj, name, fields["valA"])
+                mode = self._draft.get("dimension_modes", {}).get(str(h))
+                setattr(self._obj, name, dimensions.display_value(mode, fields["valA"]))
             return records.edit_constraint(self._draft, h, **fields)
 
-    def set_label_offset(self, h, offset):
+    def set_dimension_mode(self, h, mode):
+        """Persist display semantics separately from native constraint fields."""
+        with self.batch("Dimension"):
+            c = _lookup(self._draft, "constraints", h)
+            if mode not in dimensions.LABELS or (mode == "radius" and c["type"] != slvs.SLVS_C_DIAMETER):
+                raise ValueError(tr("Choose geometry for {0}", mode))
+            self._draft.setdefault("dimension_modes", {})[str(h)] = mode
+
+    def set_label_offset(self, h, offset, *, operand=None):
+        if isinstance(h, str):
+            return self.set_reference_offset(h, offset)
         dx, dy = offset
         with self.batch("Move constraint label"):
-            _lookup(self._draft, "constraints", h)
-            self._draft["offsets"][str(h)] = [float(dx), float(dy)]
+            c = _lookup(self._draft, "constraints", h)
+            if operand is None:
+                self._draft["offsets"][str(h)] = [float(dx), float(dy)]
+            else:
+                if not operand or not any(c.get(k) == operand for k in records._OPERANDS if k != "wrkpl"):
+                    raise ValueError(operand)
+                saved = self._draft.setdefault("operand_offsets", {}).setdefault(str(h), {})
+                saved[str(operand)] = [float(dx), float(dy)]
 
     def set_construction(self, handles, enabled=True):
         with self.batch("Toggle construction"):
@@ -384,6 +419,13 @@ class Sketch:
             if not result:
                 self._draft["next"] = counters
             return result
+
+    def preview_external(self, references):
+        """Resolve source/path pairs in an independent draft for interactive picking."""
+        draft = self.data()
+        self._reserve(draft)
+        handles = [external.preview(self._obj, draft, src, sub) for src, sub in references]
+        return draft, handles
 
     def preview_move(self, h, xyz):
         data = self.data()
@@ -404,12 +446,13 @@ class Sketch:
             dims = self._draft["dimensions"]
             if key in dims:
                 return dims[key]
-            kind = dimension_type(c["type"])
+            mode = self._draft.get("dimension_modes", {}).get(key)
+            kind = "App::PropertyLength" if mode == "arc_length" else dimension_type(c["type"])
             if not kind:
                 raise ValueError("Constraint has no driving value")
             name = name or f"Dimension{h}"
             _add_quantity(self._obj, name, kind, f"Driving constraint {h}")
-            setattr(self._obj, name, c["valA"])
+            setattr(self._obj, name, dimensions.display_value(mode, c["valA"]))
             dims[key] = name
             return name
 
@@ -426,6 +469,37 @@ class Sketch:
             self._draft["measurements"][name] = spec
             return name
 
+    def add_reference_dimension(self, kind, fields, name=None, mode=None, offset=None):
+        """Publish a measured dimension without adding a solver equation."""
+        from .constraints import dimension_type
+        prop = "App::PropertyLength" if mode == "arc_length" else dimension_type(kind)
+        if not prop:
+            raise ValueError(tr("Constraint has no driving value"))
+        with self.batch("Add measurement"):
+            data = self._draft
+            if not name:
+                i = 1
+                while hasattr(self._obj, f"Reference{i}"):
+                    i += 1
+                name = f"Reference{i}"
+            spec = dict(kind="dimension", type=kind, mode=mode, offset=offset,
+                        fields={k: v for k, v in fields.items() if k != "valA"})
+            _measure(shape.index(data), spec, data)
+            _add_quantity(self._obj, name, prop, "Reference dimension", output=True)
+            data["measurements"][name] = spec
+            return name
+
+    def set_reference_offset(self, name, offset):
+        dx, dy = offset
+        with self.batch("Move constraint label"):
+            self._draft["measurements"][name]["offset"] = [float(dx), float(dy)]
+
+    def remove_measurement(self, name):
+        with self.batch("Delete sketch elements"):
+            del self._draft["measurements"][name]
+            self._obj.removeProperty(name)
+            dimensions.prune(self._draft, (), ())
+
     def delete(self, handles=(), constraints=()):
         with self.batch("Delete sketch elements"):
             data = self._draft
@@ -434,13 +508,33 @@ class Sketch:
             for item in data["items"]:
                 if item.get("link") and set(targets).intersection(item["owned"]):
                     external.remove(self._obj, data, item["h"])
-            removed = records.delete(data, targets, constraints=_handles(constraints))
+            ids = []
+            for h in _handles(constraints):
+                if isinstance(h, str):
+                    self.remove_measurement(h)
+                else:
+                    ids.append(h)
+            omitted, helpers = dimensions.prune(data, targets, ids)
+            removed = records.delete(data, targets, constraints=omitted)
+            removed.extend(sorted(helpers))
             live = {str(c["h"]) for c in data["constraints"]}
+            for key in set(data.get("dimension_modes", {})) - live:
+                del data["dimension_modes"][key]
             for key in set(data["dimensions"]) - live:
                 self._obj.removeProperty(data["dimensions"].pop(key))
-            for key in set(data["offsets"]) - live:
-                del data["offsets"][key]
+            for field in ("offsets", "operand_offsets"):
+                for key in set(data.get(field, {})) - live:
+                    del data[field][key]
             for name, spec in list(data["measurements"].items()):
+                if spec["kind"] == "dimension":
+                    fields = spec["fields"]
+                    for key in ("ptA", "ptB"):
+                        if key in fields:
+                            fields[key] = data["aliases"].get(str(fields[key]), fields[key])
+                    if set(removed).intersection(fields.get(k) for k in records._OPERANDS):
+                        del data["measurements"][name]
+                        self._obj.removeProperty(name)
+                    continue
                 pts = [data["aliases"].get(str(p), p) for p in spec["points"]]
                 if set(removed).intersection(pts):
                     del data["measurements"][name]
@@ -455,8 +549,7 @@ def create(doc, container=None):
         raise ValueError("Container belongs to a different document")
     with _transaction(doc, "Create SlvSketch"):
         obj = doc.addObject("Part::FeaturePython", "SlvSketch")
-        if container is not None:
-            container.addObject(obj)
+        attachment.initialize(obj, container)
         proxy = Sketch(obj)
         if App.GuiUp:
             from .gui.view_provider import attach

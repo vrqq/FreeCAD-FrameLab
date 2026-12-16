@@ -8,11 +8,10 @@ from __future__ import annotations
 import ctypes as ct
 from dataclasses import dataclass
 import math
-import os
-from pathlib import Path
 import threading
 
 from .i18n import tr
+from . import preferences
 
 SLVS_FREE_IN_3D = 0
 SLVS_E_POINT_IN_3D = 50000
@@ -171,35 +170,54 @@ class SolveResult:
     values: dict[int, float]
 
 
-_DEFAULT_LIBRARY = Path('/Users/vrqq/trusted/solvespace/build/bin/libslvs.dylib')
 _LOCK = threading.RLock()
 _library = None
 
 
+def _load(path):
+    try:
+        lib = ct.CDLL(str(path))
+        lib.Slvs_Solve.argtypes = [_P(Slvs_System), _U]
+        lib.Slvs_Solve.restype = None
+        lib.Slvs_MakeQuaternion.argtypes = [_D] * 6 + [_P(_D)] * 4
+        lib.Slvs_MakeQuaternion.restype = None
+        for axis in 'UVN':
+            fn = getattr(lib, 'Slvs_Quaternion' + axis)
+            fn.argtypes = [_D] * 4 + [_P(_D)] * 3
+            fn.restype = None
+    except (OSError, AttributeError) as exc:
+        raise RuntimeError(
+            tr('Cannot load {0}. Set SLVS_LIBRARY to the matching libslvs binary. {1}', path, exc)
+        ) from exc
+    from .native import verify
+    verify(lib, Slvs_Param, Slvs_Entity, Slvs_Constraint, Slvs_System)
+    return lib
+
+
 def library():
-    """Load the selected library on first use and check its C entry points."""
+    """Load once. Preference changes replace this binding under the solver lock."""
     global _library
     with _LOCK:
         if _library is None:
-            path = Path(os.environ.get('SLVS_LIBRARY') or _DEFAULT_LIBRARY).expanduser()
-            try:
-                lib = ct.CDLL(str(path))
-                lib.Slvs_Solve.argtypes = [_P(Slvs_System), _U]
-                lib.Slvs_Solve.restype = None
-                lib.Slvs_MakeQuaternion.argtypes = [_D] * 6 + [_P(_D)] * 4
-                lib.Slvs_MakeQuaternion.restype = None
-                for axis in 'UVN':
-                    fn = getattr(lib, 'Slvs_Quaternion' + axis)
-                    fn.argtypes = [_D] * 4 + [_P(_D)] * 3
-                    fn.restype = None
-            except (OSError, AttributeError) as exc:
-                raise RuntimeError(
-                    tr('Cannot load {0}. Set SLVS_LIBRARY to the matching libslvs binary. {1}', path, exc)
-                ) from exc
-            from .native import verify
-            verify(lib, Slvs_Param, Slvs_Entity, Slvs_Constraint, Slvs_System)
-            _library = lib
+            _library = _load(preferences.library_path())
         return _library
+
+
+def set_library_path(setting):
+    """Install a validated candidate atomically. An empty string restores automatic selection."""
+    global _library
+    setting = str(setting).strip()
+    path = preferences.library_path(setting)
+    if not path.is_absolute() or not path.is_file():
+        raise ValueError(tr("Choose an existing libslvs library using an absolute path."))
+    with _LOCK:
+        candidate = _load(path)
+        prefs = preferences.parameters()
+        if setting:
+            prefs.SetString("LibraryPath", str(path))
+        else:
+            prefs.RemString("LibraryPath")
+        _library = candidate
 
 
 def _finite(value):

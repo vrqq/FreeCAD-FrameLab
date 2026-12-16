@@ -5,11 +5,16 @@ from pathlib import Path
 import FreeCADGui as Gui
 
 from .gui import ICON
+from .gui.preferences import SlvSketchPreferences
 from .i18n import tr
 
 
 Gui.addLanguagePath(str(Path(__file__).resolve().with_name("translations")))
 Gui.updateLocale()
+if not getattr(Gui, "_slvsketch_preferences", False):
+    Gui.addIcon("preferences-slvsketch", Path(ICON).read_bytes(), "SVG")
+    Gui.addPreferencePage(SlvSketchPreferences, "SlvSketch")
+    Gui._slvsketch_preferences = True
 
 
 class SlvSketchWorkbench(Gui.Workbench):
@@ -25,11 +30,21 @@ class SlvSketchWorkbench(Gui.Workbench):
 
         constraint_commands = commands.register()
         self.appendToolbar("SlvSketch", commands.SKETCH)
-        self.appendToolbar("SlvSketch drawing", commands.DRAW)
-        self.appendToolbar("SlvSketch constraints", constraints.TOOLBAR)
+        self.appendToolbar("SlvSketch drawing", commands.DRAW_TOOLBAR)
+        self.appendToolbar("SlvSketch constraints", self.constraint_toolbar())
         self.appendMenu("SlvSketch", commands.SKETCH)
         self.appendMenu(["SlvSketch", "Draw"], commands.DRAW)
         self.appendMenu(["SlvSketch", "Constrain"], constraint_commands)
+
+    @staticmethod
+    def constraint_toolbar():
+        from .gui import constraints
+        return ["SlvSketch_CompDimensionTools", "Separator", *constraints.TOOLBAR]
+
+    def Activated(self):
+        from .gui.commands import configure_group
+        configure_group("SlvSketch_CompDimensionTools")
+        configure_group("SlvSketch_CompHorVer")
 
     def ContextMenu(self, recipient):
         from .gui import commands

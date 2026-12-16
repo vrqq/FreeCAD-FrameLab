@@ -5,7 +5,7 @@ from PySide6 import QtCore, QtGui, QtWidgets as W
 
 from .. import constraints as definitions, slvs
 from ..i18n import tr
-from . import constraints, rendering, tool_icon
+from . import constraints, curves, inspection, rendering, tool_icon
 
 _ROLE = QtCore.Qt.ItemDataRole.UserRole
 _TYPES = {
@@ -55,6 +55,16 @@ class _SketchTree(W.QTreeWidget):
 
 class _PanelForm(W.QWidget):
     languageChanged = QtCore.Signal()
+    escapePressed = QtCore.Signal()
+
+    def event(self, event):
+        if (event.type() in (QtCore.QEvent.ShortcutOverride, QtCore.QEvent.KeyPress, QtCore.QEvent.KeyRelease)
+                and event.key() == QtCore.Qt.Key_Escape):
+            event.accept()
+            if event.type() == QtCore.QEvent.KeyPress and not event.isAutoRepeat():
+                self.escapePressed.emit()
+            return True
+        return super().event(event)
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -66,6 +76,7 @@ class TaskPanel:
     def __init__(self, editor):
         self.editor = editor
         self.form = _PanelForm()
+        self.form.escapePressed.connect(editor.escape)
         self.form.setWindowTitle(editor.obj.Label)
         self.form.setMaximumWidth(430)
         layout = W.QVBoxLayout(self.form)
@@ -76,11 +87,13 @@ class TaskPanel:
         self.status.setFont(heading)
         self.hint = _label()
         self.construction = W.QCheckBox()
+        self.construction.setChecked(editor.construction)
         self.construction.toggled.connect(self.set_construction)
         self.projected = W.QCheckBox()
+        self.projected.checkStateChanged.connect(self.set_projection)
         self.import_button = W.QPushButton()
         self.import_button.clicked.connect(self.import_selection)
-        self.import_button.hide()
+        self.import_button.setIcon(Gui.getIcon(tool_icon("Sketcher_Intersection")))
         self.tree = _SketchTree()
         self.tree.deleteRequested.connect(editor.delete)
         self.tree.setHeaderHidden(True)
@@ -89,18 +102,18 @@ class TaskPanel:
         self.tree.setSelectionMode(W.QAbstractItemView.SelectionMode.ExtendedSelection)
         self.tree.setMinimumHeight(230)
         self.tree.itemSelectionChanged.connect(self.selection_changed)
+        self.tree.itemClicked.connect(self.log_pick)
         self.tree.itemDoubleClicked.connect(self.double_click)
         self.ordered = _label()
+        self.curve_method = self._curve_selector()
         self.icons = {key: Gui.getIcon(tool_icon(icon)) for key, icon in _ICONS.items()}
         self.constraint_icons = {k: Gui.getIcon(tool_icon(icon)) for k, _, _, icon in constraints.commands()}
-        for widget in (self.status, self.hint, self.construction, self.projected,
+        for widget in (self.status, self.hint, self.curve_method, self.construction, self.projected,
                        self.import_button, self.tree, self.ordered):
             layout.addWidget(widget)
         buttons = W.QGridLayout()
         self.captions = {
             self.construction: "Draw construction geometry",
-            self.projected: "Project constraints onto drawing plane",
-            self.import_button: "Import selection",
         }
         for i, (name, action) in enumerate((
             ("Constrain…", lambda: constraints.apply(editor)),
@@ -114,11 +127,11 @@ class TaskPanel:
             buttons.addWidget(button, i // 2, i % 2)
         layout.addLayout(buttons)
         self.groups = {}
-        for name in ("References", "Workplanes", "Entities", "Constraints", "Parameters"):
+        for name in ("References", "External", "Workplanes", "Entities", "Constraints", "Parameters"):
             group = W.QTreeWidgetItem(self.tree, [name])
             group.setFont(0, heading)
             group.setFlags(group.flags() & ~QtCore.Qt.ItemFlag.ItemIsSelectable)
-            group.setExpanded(name in ("Entities", "Constraints"))
+            group.setExpanded(name in ("External", "Entities", "Constraints"))
             self.groups[name] = group
         self.rows = {}
         self._captions()
@@ -127,6 +140,34 @@ class TaskPanel:
     def _captions(self):
         for widget, source in self.captions.items():
             widget.setText(tr(source))
+        self.sync_projection()
+        self.sync_import()
+        self.sync_curve()
+
+    def _curve_selector(self):
+        box = W.QComboBox()
+        box.setFocusPolicy(QtCore.Qt.NoFocus)
+        box.activated.connect(lambda index: self.run(lambda: self.editor.start_tool(box.itemData(index))))
+        return box
+
+    def sync_curve(self):
+        tool = self.editor.tool
+        box = self.curve_method
+        box.setVisible(tool in curves.TOOLS)
+        if tool not in curves.TOOLS:
+            return
+        base = tool.removesuffix("3")
+        box.clear()
+        box.addItem(Gui.getIcon(tool_icon("Sketcher_Create" + base)),
+                    tr("Center and rim point") if base == "Circle" else tr("Center and endpoints"), base)
+        box.addItem(Gui.getIcon(tool_icon("Sketcher_Create3Point" + base)),
+                    tr("Three rim points"), base + "3")
+        box.setCurrentIndex(box.findData(tool))
+        box.setToolTip(tr("M: switch mode"))
+
+    def sync_import(self):
+        picking = self.editor.tool in ("External", "Project")
+        self.import_button.setText(tr("Import selection") if picking else tr("Reference external geometry"))
 
     def _retranslate(self):
         self._captions()
@@ -148,14 +189,14 @@ class TaskPanel:
 
     def clicked(self, button):
         if button == W.QDialogButtonBox.StandardButton.Close:
-            self.editor.cancel()
+            self._explicit_close = True
 
     def reject(self):
-        if self.editor.tool:
-            self.editor.cancel()
-            return False
-        self.editor.finish()
-        return True
+        if getattr(self, "_explicit_close", False):
+            self.editor.finish()
+            return True
+        self.editor.escape()
+        return self.editor.viewport.scene is None
 
     def accept(self):
         self.editor.finish()
@@ -170,6 +211,23 @@ class TaskPanel:
 
     def set_construction(self, checked):
         self.editor.construction = checked
+
+    def sync_projection(self):
+        state = QtCore.Qt.CheckState
+        mode = self.editor.projected
+        with QtCore.QSignalBlocker(self.projected):
+            self.projected.setTristate(self.editor.viewport.mode == "In Workplane")
+            self.projected.setCheckState({None: state.PartiallyChecked, True: state.Checked,
+                                          False: state.Unchecked}[mode])
+        self.projected.setText(tr("Auto projection · point on line in 3D") if mode is None
+                               else tr("Project constraints onto drawing plane"))
+        self.projected.setToolTip(tr(
+            "Automatic keeps point-on-line contact in 3D. Check to constrain the projection only. "
+            "Uncheck for spatial constraints."))
+
+    def set_projection(self, state):
+        self.editor.projected = None if state == QtCore.Qt.PartiallyChecked else state == QtCore.Qt.Checked
+        self.sync_projection()
 
     def import_selection(self):
         self.run(lambda: self.editor.external(self.editor.tool == "Project"))
@@ -236,31 +294,51 @@ class TaskPanel:
                 group.takeChildren()
             for item in data["items"]:
                 h = item["h"]
-                if entities[h]["type"] == slvs.SLVS_E_WORKPLANE:
+                if item["external"]:
+                    group = "External"
+                elif entities[h]["type"] == slvs.SLVS_E_WORKPLANE:
                     group = "Workplanes"
-                elif item["external"]:
-                    group = "References"
                 else:
                     group = "Entities"
                 suffix = " · " + tr("construction") if item["construction"] and group == "Entities" else ""
+                if group == "External":
+                    if item.get("frozen"):
+                        suffix += " · " + tr("Frozen")
+                    suffix += " · " + item.get("source", item.get("link", ""))
                 row = add_entity(self.groups[group], h, suffix)
+                if item.get("frozen"):
+                    row.setToolTip(0, tr("Source unavailable. Using the last solved position."))
+                    row.setForeground(0, QtGui.QBrush(QtGui.QColor("#d18823")))
                 for child in item["owned"]:
                     if child != h:
                         add_entity(row, child)
+            helpers = {h for axis in data.get("dimension_axes", {}).values() for h in axis["owned"]}
             for h, entity in entities.items():
-                if ("E", h) not in self.rows:
+                if ("E", h) not in self.rows and h not in helpers:
                     group = "Workplanes" if h in planes else "References"
                     add_entity(self.groups[group], h)
             for c in data["constraints"]:
                 h, kind, wp = c["h"], c["type"], c.get("wrkpl")
-                text = f"C{h}   {definitions.label(kind)}"
+                mode = data.get("dimension_modes", {}).get(str(h))
+                labels_by_mode = {"radius": "Radius", "x": "Horizontal distance",
+                                  "y": "Vertical distance", "arc_length": "Arc length"}
+                title = tr(labels_by_mode[mode]) if mode in labels_by_mode else definitions.label(kind)
+                text = f"C{h}   {title}"
                 if definitions.dimension_type(kind):
-                    text += " = " + rendering.label_text(c, planes)
+                    text += " = " + rendering.label_text(c, planes, mode)
                 elif wp:
                     text += f" [{planes.get(wp, wp)}]"
+                elif kind == slvs.SLVS_C_PT_ON_LINE:
+                    text += " [3D]"
                 row = self._add(self.groups["Constraints"], text, "C", h)
                 if kind in self.constraint_icons:
                     row.setIcon(0, self.constraint_icons[kind])
+            for name, spec in data["measurements"].items():
+                if spec["kind"] == "dimension":
+                    c = dict(spec["fields"], type=spec["type"], valA=spec["value"])
+                    value = rendering.label_text(c, planes, spec["mode"])
+                    row = self._add(self.groups["Constraints"], f"{name}   ({value})", "C", name)
+                    row.setIcon(0, Gui.getIcon(tool_icon("Constraint_Dimension_Driven")))
             for p in data["params"]:
                 self._add(self.groups["Parameters"], f"P{p['h']}   {p['val']:.7g}", None, None)
             for name, group in self.groups.items():
@@ -268,6 +346,11 @@ class TaskPanel:
             for key in expanded.intersection(self.rows):
                 self.rows[key].setExpanded(True)
         self.show_status()
+
+    def log_pick(self, item, column):
+        key = item.data(0, _ROLE)
+        if key:
+            inspection.log_pick(self.editor, *key)
 
     def selection_changed(self):
         # Preserve click order for constraints with directional operands.
@@ -278,6 +361,8 @@ class TaskPanel:
             handles[:] = [h for h in handles if h in chosen]
             handles.extend(h for h in chosen if h not in handles)
         self.editor._sync_selection()
+        if self.editor.dimension is not None:
+            self.editor.dimension.camera_changed()
 
     def sync_selection(self):
         keys = [("E", h) for h in self.editor.selection]
@@ -294,7 +379,11 @@ class TaskPanel:
                         parent = parent.parent()
             if keys and keys[-1] in self.rows:
                 self.tree.scrollToItem(self.rows[keys[-1]])
-        self.ordered.setText(" → ".join(f"{kind}{h}" for kind, h in keys))
+        text = " → ".join(f"{kind}{h}" for kind, h in keys)
+        if keys and keys[-1][0] == "E" and self.editor.viewport.scene is not None:
+            info = inspection.describe(self.editor.viewport.scene.geo, keys[-1][1])
+            text = "\n".join((text, *info))
+        self.ordered.setText(text)
         self.ordered.setVisible(bool(keys))
 
     def double_click(self, item, column):
