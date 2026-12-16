@@ -5,10 +5,12 @@ __pycache__/
 *.py[cod]
 
 /freecad/framelab/dev
+/freecad/slvsketch/dev
 /agent_context
 /devdoc
 !/devdoc/.gitignore
 !/devdoc/devguide.md
+!/devdoc/devguide_slvsketch.md
 
 /NEWSKILL
 /vendor

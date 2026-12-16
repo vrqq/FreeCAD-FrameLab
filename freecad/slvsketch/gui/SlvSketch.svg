@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>SlvSketch</title>
+  <g stroke-linejoin="round" stroke-linecap="round">
+    <path d="M5 42 32 28 59 42 32 57Z" fill="#729fcf" stroke="#173b65" stroke-width="4"/>
+    <path d="M5 42 32 28 59 42 32 57Z" fill="none" stroke="#cee6ff" stroke-width="1.5"/>
+    <path d="M10 39 32 51 54 39V18L32 6" fill="none" stroke="#182638" stroke-width="8"/>
+    <path d="M10 39 32 51 54 39V18L32 6" fill="none" stroke="#fff" stroke-width="4"/>
+    <g fill="#ef5350" stroke="#690e13" stroke-width="2.5">
+      <circle cx="10" cy="39" r="5"/>
+      <circle cx="32" cy="51" r="5"/>
+      <circle cx="54" cy="39" r="5"/>
+      <circle cx="54" cy="18" r="5"/>
+      <circle cx="32" cy="6.5" r="5"/>
+    </g>
+  </g>
+</svg>

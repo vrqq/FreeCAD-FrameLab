@@ -1,10 +1,12 @@
 This is a FreeCAD mod: the FrameLab workbench inside FreeCAD.
-- FreeCAD version 1.1.4
+- FreeCAD version 26.3
 - The FreeCAD MCP is ready.
 - This mod is loaded in the currently running FreeCAD instance.
 - FreeCAD API probe or other tools are available.
+- Run automated checks inside the managed sandbox when possible. For local FreeCAD commands, use `sandbox-exec -f /Volumes/apphome/apps/freecad.sb` before the command. For example, run `sandbox-exec -f /Volumes/apphome/apps/freecad.sb python3 freecad/slvsketch/dev/run_tests.py`. Leave interactive desktop review to the user.
 - Agile spike code & doc for minimal functional testing lives in `freecad/framelab/dev/spike_*` .
 - Temporary code should be generated in `freecad/framelab/dev/temp`.
 - The Development Guide entry : 'devdoc/devguide.md'
 - Code commits are written in English, as short and clear as possible.
 - The freecad-scripts skill may have problem, please reference the API or Official Document first, instead of that SKILL.
+- Any command need to run in local environment by using `sandbox-exec -f /Volumes/apphome/apps/freecad.sb`

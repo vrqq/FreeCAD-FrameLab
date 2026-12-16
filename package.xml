@@ -49,6 +49,9 @@
         <workbench>
             <classname>FrameLabWorkbench</classname>
         </workbench>
+        <workbench>
+            <classname>SlvSketchWorkbench</classname>
+        </workbench>
     </content>
 
 </package>
