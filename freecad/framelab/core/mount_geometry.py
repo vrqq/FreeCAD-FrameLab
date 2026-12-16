@@ -28,9 +28,11 @@ def mount_data(obj):
     if obj is None:
         return {}
     if obj.isDerivedFrom("PartDesign::Body"):
-        if not obj.Group:
+        from .api import steps
+        history = steps(obj)
+        if not history:
             return {}
-        obj = obj.Group[0]
+        obj = history[0]
     asset = getattr(obj, "Asset", obj)
     return json.loads(getattr(asset, "MountData", "{}"))
 
@@ -55,7 +57,8 @@ def inputs(items):
 
 
 def _section(obj):
-    init = body_of(obj).Group[0]
+    from .api import steps
+    init = steps(body_of(obj))[0]
     data = json.loads(init.ProcessData)
     placement = body_of(obj).getGlobalPlacement().multiply(App.Placement(
         App.Vector(*data["frame_origin"]), App.Rotation(*data["frame_rotation"])))

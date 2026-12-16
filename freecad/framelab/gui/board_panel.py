@@ -8,6 +8,7 @@ from PySide import QtCore, QtGui as QtWidgets
 
 from .panels import Panel, number
 from ..core.board_geometry import board_inputs, board_plans
+from ..core.api import steps
 from ..core.feature import body_of
 from ..core.transaction import finish_transaction
 from ..post_feature.alu_board import ALUBoardInit, create_alu_board, update_alu_board
@@ -31,7 +32,8 @@ class BoardPanel(Panel):
             if not getattr(body, 'FrameLabBody', False) or getattr(body, 'FrameLabBoard', False):
                 continue
             source = frozen.get(body.Name, body.Tip)
-            if source is None or not body.Group or not hasattr(body.Group[0], 'Profil'):
+            history = steps(body)
+            if source is None or not history or not hasattr(history[0], 'Profil'):
                 continue
             category = json.loads(source.ProcessData).get('material_category', '').lower()
             if body.Name not in frozen and category not in ('aluminum', 'aluminium', 'alu'):
@@ -112,7 +114,7 @@ class BoardPanel(Panel):
             parameters = dict(slots=slots, thickness=self.thickness.value(), extension=self.extension.value())
             if self.body is None:
                 self.body = create_alu_board(sources, parent=self.parent, **parameters)
-                self.init = self.body.Group[0]
+                self.init = steps(self.body)[0]
             else:
                 update_alu_board(self.init, inputs=sources, **parameters)
             self.message.clear()

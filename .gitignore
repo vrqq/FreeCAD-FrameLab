@@ -11,6 +11,7 @@ __pycache__/
 !/devdoc/devguide.md
 
 /NEWSKILL
-
 /vendor
+~/vendor/universal
+
 chinese_translate_rule.md

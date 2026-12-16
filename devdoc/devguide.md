@@ -16,6 +16,7 @@ GUI和无GUI共用同一套函数入口，FCMacro、Python脚本也可以载入�
 - Body: 一个`PartDesign::Body`，表示一根加工后的型材。
 - BasePath: Line、Arc、BSpline或其他Body的边，Profil沿它sweep生成Body。
 - PostFeature: Body内顺序执行的`PartDesign::FeaturePython`。首项固定为`Init`，后续步骤读取前一步的完整Shape。
+- Mount Port: ALUAutoMount PostFeature 发布的具名装配坐标系，包含原点和旋转。稳定身份为 `(MountFeature, MountPort)`；Shape中的临时`VertexN`只供原生Joint选取，不属于稳定身份。
 - XXCtrl: 跨Body加工时 关联若干个`Body.PostFeature`的 controller 提供各自的加工参数。
 
 **Model in GUI (ViewProvider)**
@@ -25,12 +26,14 @@ GUI和无GUI共用同一套函数入口，FCMacro、Python脚本也可以载入�
         - Sketch1（用户自定义sketch）
         - Group—Geometry（用户自定义分组）
         - ALU001_2020（`PartDesign::Body`）
+            - BasePath (`SubShapeBinder`)
             - Init（`PartDesign::FeaturePython`）
             - Drill（`PartDesign::FeaturePython`）
             - Chamfer（`PartDesign::FeaturePython`）
             - AutoMiterJoint（`PartDesign::FeaturePython`）
               `props.Controller = AutoMiterJointCtrl01`（`App::PropertyLink`）
         - ALU002_2040（`PartDesign::Body`）
+            - BasePath (`SubShapeBinder`)
             - Init
             - AutoMiterJoint
               `props.Controller = AutoMiterJointCtrl01`
@@ -38,6 +41,7 @@ GUI和无GUI共用同一套函数入口，FCMacro、Python脚本也可以载入�
             - ALUAutoMount
               `props.Controller = ALUAutoMountCtrl01.Args`
         - ALU003_4040（`PartDesign::Body`）
+            - BasePath (`SubShapeBinder`)
             - Init
             - ALUAutoMount
               `props.Controller = ALUAutoMountCtrl01.Args`
@@ -64,7 +68,7 @@ GUI和无GUI共用同一套函数入口，FCMacro、Python脚本也可以载入�
           `props.AttachmentSupport`指向ALUAutoMountCtrl01下的AOuter。
             - Init（`PartDesign::FeaturePython`，几何来源为vendor库）
 
-树中子对象表示实际Group成员（`props`表示属性而非Group成员）。附着使用原生`AttachmentSupport / MapMode / AttachmentOffset`属性，`AttachmentSupport`的类型为`App::PropertyLinkSubList`。
+树中子对象表示实际Group成员（`props`表示属性而非Group成员）。Body定位 使用原生`AttachmentSupport / MapMode / AttachmentOffset`属性，`AttachmentSupport`的类型为`App::PropertyLinkSubList`。
 
 **Edge / Vertex 引用（FreeCAD 1.1.4）**
 
@@ -325,8 +329,15 @@ If Active container is `Part`: Using `Part::FeaturePython Edge`
 - Init选择器限定为型材截面。通用资产浏览器支持连接件、紧固件、脚轮等类别，具体内容由当前vendor包提供。没有可生成几何的目录项显示原因并禁用导入，不用相近型号代替。
 
 - APAS：[导入和字段契约](import_apas_dwg.md)
-- Bosch：[源材料目录](sources_bosch_framforge/README.md) / [HTML](sources_bosch_framforge/catalog.html) / [Markdown](sources_bosch_framforge/catalog.md) / [vendor示例](../vendor/bosch_rexroth/README.md)
+- Bosch：[XML 字段参考](sources_bosch_framepro/XML_Field_Reference.md) / [vendor config](../vendor/bosch_framepro/config.py)
 
+**铝型材Profile要求**
+- AlignID一般包括如下内容:
+  - middle, 以及 middle 在XY方向型材最外侧点（用于靠墙）
+  - 每个槽Slot中间 靠近型材外缘的点，以及两个相邻点的中间部分
+    - If a corner is near the 'B' and 'C' slots, name that AlignID = cornerBC.
+    - If it is on the same line as adjacent points, AlignID = midBC.
+  - 每个 center 例如 2040有两个center
 
 ## Idea
 
@@ -368,6 +379,32 @@ Part::FeaturePython XXCtrl
 
 
 ## Spike-Dev-Record
+
+**Mount Port 与 SubShapeBinder 定位实验（2026-12-02）**
+
+将紧固件定位语义定名为 **Mount Port**：它是带稳定名称的完整坐标系，不是只有位置的 Mount Point，也不是具体实现对象 SubShapeBinder。当前 `ALUAutoMount` 由 PostFeature 同时发布具名 `App::PropertyPlacement` 和 Ports 映射；原生 Joint 保存 `MountFeature / MountPort`，`Placement1`表达式读取具名坐标系，`repair_ports()`仅刷新临时`VertexN`引用。
+
+FreeCAD 1.1.4生产夹具实测：同步 SubShapeBinder 可复制端口顶点位置，但不携带端口旋转；放入移动中的TPlate Body后坐标还会被Body位姿再次变换。QuickMatch移到新增Miter之后，端口从`Vertex217`变为`Vertex209`，受管Joint变化会先抑制Ctrl供复核，`update_alu_auto_mount()`再按当前端口重建；binder则丢失子元素并退化为整Compound，必须显式重绑。以binder顶点驱动Body时仅Translate/MidPoint可用，前者保留旧旋转、后者变为单位旋转，均不能恢复Mount Port坐标系；同时会与Assembly Joint形成第二个位姿驱动。修改型材AttachmentOffset会经现有依赖使方案失效并清空Joint子元素，恢复后具名端口和Joint可自动恢复，不需要binder。
+
+结论：SubShapeBinder不能作为Nut/Bolt/TPlate的定位契约，也不能替代PostFeature移动/删除监听或Attachment状态跟踪。移动由成员`BaseFeature`重接和`MountArg.DeleteListener`保持身份，删除由DeleteListener数量/链接校验报错；AttachmentSupport、MapMode、AttachmentOffset经Body位姿及PostFeature依赖键传播。若以后必须区分“用户手工改过属性”而不只判断结果位姿，应新增 **Attachment State** 签名/observer，而不是binder。保留`Mount Port Placement + MountFeature/MountPort + MountArg.DeleteListener + repair_ports + native Joint`。binder仅可作为按当前Mount Port重新生成的可选显示几何，不拥有语义身份，不参与硬件Body定位。复现和边界见 [spike_MountPortBinder](../freecad/framelab/dev/spike_MountPortBinder/README.md)。
+
+**AutoMiterJoint：旋转截面的外墙边界（2026-11-30）**
+
+修复当前 Sink 接头中 ALU-SinkUser 越过 ALU-SinkWndWall / ALU-SinkWndV 共用外墙平面的问题。ALU-SinkWndV 的 Init.Angle 为 9°，原 `_member` 却按未旋转的路径坐标系计算 cap_bounds、延长包络和对角分割平面；该包围盒把实际截面外的空间当作可用 stock，FirstPriority 因此延长出多余材料。现将 ProcessData.angle 合入端点截面坐标系，再计算边界和分割平面；不移动 Body/BasePath，也不改变接缝优先级。
+
+当前 AutoMiterJointCtrl 已按修复后的算法重算，ALU-SinkUser 越界体积由 1264.8036507 mm³ 降为 0；三个输出均为有效单实体、互相重叠体积为 0、ErrorMsg 为空。Body 位姿、输入路径、FirstPriority 参数及三根型材远端材料保持不变。仅运行该案例新增回归与当前文档定向检查，不运行其他测试。结果：`freecad/framelab/dev/temp/sink_wall_miter_fix.json`。
+
+**Body 内部引用的 Child scope（2026-11-30）**
+
+Body.BasePathReference 使用 `App::PropertyLinkChild`，与内部 binder 的父子关系一致。原 `PropertyLink` 的 Local scope 会令 Body 原生范围检查失败；FreeCAD 的警告列表收集对 GeoFeatureGroup 使用另一种范围解释，因此显示 N/A。当前 ProfileBody 已替换该动态属性类型，连续三次强制重算无新增范围警告，几何与位姿不变。12 项 attachment / assembly 检查通过，包括保存恢复后的属性类型、跨容器移动和内部辅助对象删除。报告：`freecad/framelab/dev/temp/body_child_link_scope_checks.json`。
+
+**Body 内部路径引用与已导入 Bosch 对齐点刷新（2026-11-30）**
+
+BasePathReference 改为 Body 内隐藏的 `PartDesign::SubShapeBinderPython`，不再创建同级辅助对象。Python 代理维护原生 LinkSub 跟踪；辅助几何保持在 Body 父坐标系，避免随 Body Placement 产生反馈。非实体 binder 不参与 BaseFeature / Tip 历史，随整个 Body 删除；容器移动、路径变更和保存恢复保持有效。此实现替代上文的 sibling 路径引用设计。
+
+Bosch vendor 新增保存资产复用/恢复时的 AlignmentPoints 刷新入口，保留资产对象和使用者链接。当前 ktcn/ProfileBody 已替换为内部 binder，几何和位姿不变；2040 截面使用 `middle`、`center0/center1`、槽位外点、`corner*` 和同墙槽位的 `midBC/midEF`。与这些点重合的 `middleX* / middleY*` 不重复显示。
+
+FreeCAD 1.1.4 定向检查 53 项，51 项通过。两个失败在原始 attachment.py 下同样复现：草图端点引用在 redo/保存后偏移，以及 unsafe-parent 测试的 Undo 边界包含先前创建的容器。未改变这些断言。报告：`freecad/framelab/dev/temp/internal_path_checks.json`；原始代码对照：`internal_path_baseline.log`。运行时保留用户当前 Task panel，未保存用户文件。
 
 **其余子元素输入审查与全量测试（2026-11-29）**
 
@@ -459,7 +496,7 @@ create_bodies 不再为整批路径选共同参考向量，改由 create_body �
 
 **Bosch 直接 XML 数据源与新 AlignID（2026-11-20）**
 
-vendor 直接解析本地 xml/*.xml 的全部五份 XML；去掉 catalog.json、framepro.json、section_validation.json、selection.xml、重复 STEP 和旧示例 API。AlignID 为 middle（几何外包框中心）、Center0…（原始 CenterLines 顺序）及 A/B/C…（Slots 名称与坐标，含闭槽）；同坐标但不同名称保留，不再推算模块网格。DXF 按实际孔、槽和尺寸转入 XML 坐标系，避免槽/中心与几何轴向不一致。QuickMatch 加工规则读取本地 Machining.xml。资源导入脚本只转换 DXF/复制图片，不再生成目录 JSON。仅运行本次 XML、定位/保存及相关连接件定向检查，不跑全量回归。说明：[Bosch vendor](../vendor/bosch_rexroth/README.md)。
+`vendor/bosch_framepro/config.py` 直接解析 `Components/` 的六份 XML，包含 metric 与 inch 型材；inch 的截面长度、面积、惯性矩和线密度在入口统一换算为 mm、mm²、mm⁴、kg/m。AlignID 为 `middle`、原始 CenterLines 顺序对应的 `center0...`、槽位外点 A/B/C...、相邻墙面的 `cornerAB...` 和同墙槽位的 `midBC...`。`middle` 始终独立保留；`middleXMin / middleXMax / middleYMin / middleYMax` 仅在没有已有点占据同一坐标时显示。FEM 直接读取 `Area / Ix / Iy / Density / LinearDensity` 的带单位属性；XML 原值仍单独保存在 `Reported*` 属性中。
 
 **全部 Bosch 截面定位数据固化（2026-11-20）**
 

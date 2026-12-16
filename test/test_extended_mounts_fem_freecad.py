@@ -158,7 +158,7 @@ class ExtendedMountTests(unittest.TestCase):
             self.assertEqual(integrate.call_count, 0)
         self.clean()
 
-    def test_vendor_values_remain_separate_and_material_is_not_guessed(self):
+    def test_vendor_values_remain_separate_and_bosch_fem_values_are_direct(self):
         self.fixture()
         profil = self.bodies[0].Group[0].Profil
         self.assertAlmostEqual(profil.ReportedIxx.Value, 9400)
@@ -173,7 +173,14 @@ class ExtendedMountTests(unittest.TestCase):
         bosch = link_vendor_asset('bosch/3842993694', self.doc)
         self.assertAlmostEqual(bosch.ReportedArea.Value, 160)
         self.assertAlmostEqual(bosch.ReportedLinearMass.getValueAs('kg/m').Value, .4)
-        self.assertFalse(hasattr(bosch, 'Density'))
+        self.assertAlmostEqual(bosch.Area.Value, 160)
+        self.assertAlmostEqual(bosch.Ix.Value, 7000)
+        self.assertAlmostEqual(bosch.Iy.Value, 7000)
+        self.assertAlmostEqual(bosch.Density.getValueAs('kg/m^3').Value, 2700)
+        self.assertAlmostEqual(bosch.LinearDensity.getValueAs('kg/m').Value, .4)
+        self.assertIn("Young's modulus", bosch.MaterialStatus)
+        with self.assertRaisesRegex(ValueError, 'unknown'):
+            mechanics.material_dictionary(bosch)
 
     def test_unsymmetric_section_preserves_centroidal_product_of_inertia(self):
         self.doc = App.newDocument('UnsymmetricSection')

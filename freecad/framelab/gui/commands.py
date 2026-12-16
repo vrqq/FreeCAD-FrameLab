@@ -130,6 +130,11 @@ def move(direction):
     move_feature(obj, steps(body_of(obj)).index(obj) + direction)
 
 
+def revert_edge():
+    from ..core import revert_edge as revert
+    revert(selected())
+
+
 def face_from_closed_edges():
     from ..core import create_face
     links = []
@@ -150,9 +155,9 @@ def alu_board():
     if len(selection) == 1:
         obj = selection[0]
         if getattr(obj, 'FrameLabBoard', False):
-            return edit_board(obj.Group[0])
+            return edit_board(steps(obj)[0])
         if getattr(obj.getParentGeoFeatureGroup(), 'FrameLabBoard', False):
-            return edit_board(obj.getParentGeoFeatureGroup().Group[0])
+            return edit_board(steps(obj.getParentGeoFeatureGroup())[0])
     from ..core.board_geometry import board_inputs
     inputs = board_inputs(selection) if selection else []
     view = Gui.activeDocument().activeView()
@@ -174,7 +179,7 @@ def spatial_edge_maker():
 
 COMMANDS = ["FrameLab_CreateBody", "FrameLab_Miter", "FrameLab_MoveUp",
             "FrameLab_MoveDown", "FrameLab_RemoveFeature", "FrameLab_ImportAsset",
-            "FrameLab_AutoMiterJoint", "FrameLab_AutoTrim", "FrameLab_LineFromPoints", "FrameLab_ALUAutoMount",
+            "FrameLab_AutoMiterJoint", "FrameLab_AutoTrim", "FrameLab_LineFromPoints", "FrameLab_RevertEdge", "FrameLab_ALUAutoMount",
             "FrameLab_FaceFromClosedEdges", "FrameLab_ALUBoard", "FrameLab_SpatialEdgeMaker"]
 VENDOR_COMMANDS = ["FrameLab_BrowseAssets", "FrameLab_HideUnusedAssets"]
 
@@ -195,6 +200,8 @@ def register():
         ("AutoMiterJoint 自动接缝", "选择多个型材 Body 创建接缝；无选择时创建空控制器", auto_miter_joint, "joint"),
         ("AutoTrim 自动裁切", "先选择待裁切 Body，再选择目标 Body；参数可在属性编辑器中修改", auto_trim, "trim"),
         ("两点创建 Line", "选择两个点或顶点，在当前激活的 Part 中创建关联直线", line_from_points, "line"),
+        ("RevertEdge", "Swap StartPoint and EndPoint of a selected Line created by LineFromPoint",
+         revert_edge, "revert_edge"),
         ("ALUAutoMount 自动装配", "选择水平、垂直型材，通过连板或端面攻丝安装紧固件", alu_auto_mount, "joint"),
         ("Create Face from Selected Closed Edges",
          "Select edges or Line/Wire objects forming a closed boundary to create a linked planar or curved face",

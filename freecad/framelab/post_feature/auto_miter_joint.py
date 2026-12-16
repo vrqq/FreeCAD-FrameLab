@@ -75,11 +75,15 @@ def _member(feature, joint, tolerance, auto_ends=False):
     if len(matches) != 1:
         raise ValueError(feature.Label + ": exactly one endpoint must meet JointPoint")
     end = matches[0]
-    curved = json.loads(feature.ProcessData)['path_type'] != 'Line'
+    data = json.loads(feature.ProcessData)
+    curved = data['path_type'] != 'Line'
     tangent = (frames[end].Rotation.multVec(App.Vector(0, 0, 1)) * (1 if end == 0 else -1)
                if curved else (ends[1-end]-ends[end]).normalize())
     shape = placed(solid(feature.Shape), body.getGlobalPlacement())
-    rotation = frames[end].Rotation
+    # Stock bounds and pair planes must follow the actual profile axes. Using
+    # only the path frame encloses a rotated section in a larger, false box,
+    # allowing a priority member to grow beyond the other members' outer walls.
+    rotation = frames[end].Rotation.multiply(App.Rotation(App.Vector(0, 0, 1), data['angle']))
     x = rotation.multVec(App.Vector(1, 0, 0))
     frame = App.Placement(ends[end], App.Rotation(x, tangent.cross(x), tangent, "ZXY"))
     local = placed(shape, frame.inverse())

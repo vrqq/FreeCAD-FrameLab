@@ -96,6 +96,17 @@ class GuiTests(unittest.TestCase):
         Gui.Control.closeDialog()
         self.doc.abortTransaction()
 
+    def test_base_path_reference_precedes_init_in_tree(self):
+        reference = self.body.BasePathReference
+        self.assertFalse(reference.Visibility)
+        self.assertTrue(reference.ViewObject.ShowInTree)
+        self.assertEqual(len(self.body.AttachmentSupport), 1)
+        support, names = self.body.AttachmentSupport[0]
+        self.assertEqual(support, reference)
+        self.assertEqual(tuple(names), ('Edge1',))
+        self.assertEqual(reference.Shape.ShapeType, 'Edge')
+        self.assertEqual(self.body.Group, [reference, self.body.Tip])
+
 
 def run_tests():
     return unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(GuiTests))

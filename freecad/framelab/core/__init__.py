@@ -2,7 +2,7 @@
 
 from .api import (create_body, create_bodies, add_post_feature, add_miter, add_auto_miter_joint, add_auto_trim, move_feature,
                   remove_feature, update_feature)
-from .line import create_line
+from .line import create_line, revert_edge
 from .face import create_face
 from .spatial_edge import create_spatial_edge, update_spatial_edge, apply_spatial_edges
 from ..post_feature.auto_miter_joint import create_auto_miter_joint_controller
@@ -15,7 +15,7 @@ from ..post_feature.alu_board import create_alu_board, update_alu_board
 from ..post_feature.alu_auto_mount import add_alu_auto_mount, update_alu_auto_mount, create_mount_body
 
 __all__ = ["create_body", "create_bodies", "add_post_feature", "add_miter", "add_auto_miter_joint", "add_auto_trim",
-           "create_line", "create_face", "create_auto_miter_joint_controller", "move_feature",
+           "create_line", "revert_edge", "create_face", "create_auto_miter_joint_controller", "move_feature",
            "remove_feature", "update_feature", "create_profil", "rectangle_profil",
            "load_vendor_profil", "vendor_profiles", "link_vendor_asset",
            "hide_unused_assets", "asset_catalogue"]

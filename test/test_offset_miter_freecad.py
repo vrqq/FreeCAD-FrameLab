@@ -1,6 +1,7 @@
 """Offset slot references and skew end paths: machining only shared stock."""
 import itertools
 import json
+import math
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -9,7 +10,7 @@ import FreeCAD as App
 import Part
 
 from freecad.framelab.core import create_body, rectangle_profil, link_vendor_asset
-from freecad.framelab.core.geometry import placed
+from freecad.framelab.core.geometry import placed, plane_tool
 from freecad.framelab.core.transaction import finish_transaction
 from freecad.framelab.post_feature import auto_miter_joint as am
 
@@ -83,6 +84,43 @@ class OffsetMiterTests(unittest.TestCase):
             output = self.world(body)
             self.assertLess(output.cut(original).cut(shared).Volume, 1e-3)
             self.assertLess(original.cut(output).cut(shared).Volume, 1e-3)
+
+    def test_rotated_vertical_profile_bounds_first_priority_extension_at_wall(self):
+        profile = link_vendor_asset('bosch/3842993696', self.doc)
+        joint = App.Vector(-106.73915985584719, -610, 880)
+        specs = [
+            (joint, App.Vector(-1160, -610, 880), 'cornerDE', 0, App.Vector(0, 1, 0)),
+            (App.Vector(-11.708495661125388, -10, 880), joint, 'cornerAB', 0, App.Vector(1, 0, 0)),
+            (joint, App.Vector(joint.x, joint.y, 0), 'cornerAB', 9, App.Vector(1, 0, 0)),
+        ]
+        bodies = []
+        for start, end, align, angle, reference in specs:
+            path = self.doc.addObject('Part::Feature', 'SinkPath')
+            path.Shape = Part.makeLine(start, end)
+            bodies.append(create_body(path, profile, alignment_id=align, angle=angle,
+                                      reference_direction=reference))
+        inputs = [b.Tip for b in bodies]
+        originals = [self.world(b) for b in bodies]
+        poses = [list(b.getGlobalPlacement().toMatrix().A) for b in bodies]
+        paths = [b.BasePath.Shape.hashCode() for b in bodies]
+        results, _ = am.solve_joint(inputs, joint, joint_mode='FirstPriority', auto_ends=True)
+        for result in results:
+            self.assertTrue(result.isValid())
+            self.assertEqual(len(result.Solids), 1)
+        for a, b in itertools.combinations(results, 2):
+            self.assertLess(a.common(b).Volume, 1e-4)
+        # Both window members have the same actual outer wall plane, although
+        # the vertical profile's path frame is not rotated with its section.
+        normal = App.Vector(math.cos(math.radians(9)), -math.sin(math.radians(9)), 0)
+        forbidden = plane_tool(results[0], joint, normal)
+        self.assertLess(results[0].common(forbidden).Volume, 1e-5)
+        self.assertAlmostEqual(results[0].BoundBox.XMax, joint.x+20*math.tan(math.radians(9)), places=5)
+        remote = Part.makeBox(80, 80, 100, App.Vector(-1140, -630, 820))
+        before, after = originals[0].common(remote), results[0].common(remote)
+        self.assertLess(before.cut(after).Volume+after.cut(before).Volume, 1e-4)
+        for i, body in enumerate(bodies):
+            self.assertEqual(list(body.getGlobalPlacement().toMatrix().A), poses[i])
+            self.assertEqual(body.BasePath.Shape.hashCode(), paths[i])
 
     def test_first_two_priority_preserves_the_pair_miter_and_has_no_reverse_cap(self):
         bodies = self.fixture()

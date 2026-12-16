@@ -7,11 +7,25 @@ class FeatureViewProvider:
     def __init__(self, view):
         self.Object = view.Object
         view.Proxy = self
+        self._configure_base_path_reference()
         from .rendering import configure
         configure(view)
 
     def attach(self, view):
         self.Object = view.Object
+        self._configure_base_path_reference()
+
+    def _base_path_reference(self):
+        if getattr(self.Object, "FeatureType", "") != "Init":
+            return None
+        body = self.Object.getParentGeoFeatureGroup()
+        return getattr(body, "BasePathReference", None) if body else None
+
+    def _configure_base_path_reference(self):
+        reference = self._base_path_reference()
+        if reference:
+            reference.Visibility = False
+            reference.ViewObject.ShowInTree = True
 
     def getIcon(self):
         return as_icon("warning" if self.Object.ErrorMsg else

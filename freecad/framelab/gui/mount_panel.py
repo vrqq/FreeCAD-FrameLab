@@ -8,6 +8,7 @@ from PySide import QtGui as QtWidgets
 from .panels import Panel, number
 from .vendor_browser import AssetBrowser
 from ..core.mount_geometry import mount_data, mounting_plans
+from ..core.api import steps
 from ..core.vendor import asset_catalogue, link_vendor_asset
 from ..core.transaction import finish_transaction
 from ..post_feature.alu_auto_mount import add_alu_auto_mount, update_alu_auto_mount
@@ -21,7 +22,7 @@ class MountPanel(Panel):
         self.crossbar, self.stem, self.connector = (QtWidgets.QComboBox() for _ in range(3))
         profiles = [b for b in self.doc.Objects if b.isDerivedFrom("PartDesign::Body")
                     and getattr(b, "FrameLabBody", False)
-                    and b.Group and hasattr(b.Group[0], "Profil")]
+                    and steps(b) and hasattr(steps(b)[0], "Profil")]
         for combo in (self.crossbar, self.stem):
             for body in profiles:
                 combo.addItem(body.Label+" ("+body.Name+")", body.Name)

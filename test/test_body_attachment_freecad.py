@@ -146,6 +146,7 @@ class AttachmentTests(unittest.TestCase):
         body=self.doc.getObject(name)
         self.assertEqual(body.getTypeIdOfProperty('BasePathReference'), 'App::PropertyLinkChild')
         self.assertEqual(body.BasePathReference.getParentGeoFeatureGroup(), body)
+        self.assertEqual(body.Group[:2], [body.BasePathReference, body.Tip])
         self.same(world(body),before)
         body.AttachmentOffset.Base.z=10
         self.doc.recompute()

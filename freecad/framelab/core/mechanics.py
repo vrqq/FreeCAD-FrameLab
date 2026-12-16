@@ -15,7 +15,9 @@ from .transaction import transaction
 SECTION_UNITS = dict(SectionArea="mm^2", Ixx="mm^4", Iyy="mm^4", Ixy="mm^4", PolarAreaInertia="mm^4",
     WxPositive="mm^3", WxNegative="mm^3", WyPositive="mm^3", WyNegative="mm^3",
     ReportedArea="mm^2", ReportedIxx="mm^4", ReportedIyy="mm^4", ReportedWx="mm^3", ReportedWy="mm^3",
-    ReportedLinearMass="kg/mm", ReportedMass="kg", AssetVolume="mm^3", YoungsModulus="MPa", Density="kg/m^3")
+    ReportedLinearMass="kg/mm", ReportedMass="kg", AssetVolume="mm^3",
+    Area="mm^2", Ix="mm^4", Iy="mm^4", LinearDensity="kg/mm",
+    YoungsModulus="MPa", Density="kg/m^3")
 
 
 def restore_units(obj):
@@ -69,6 +71,27 @@ def catalogue_properties(obj, values, *, material_name="", source=""):
     _audit(obj)
 
 
+def fem_section_properties(obj, *, area, ix, iy, density, source,
+                           linear_density=None):
+    """Expose a vendor section's FEM inputs under direct, unit-aware names.
+
+    ``Ix`` and ``Iy`` retain the vendor's local axes.  Density can be sourced
+    independently of Young's modulus and Poisson ratio; a complete native FEM
+    material still requires those elastic constants through ``set_material``.
+    """
+    values = (("Area", area, "mm^2"), ("Ix", ix, "mm^4"),
+              ("Iy", iy, "mm^4"), ("Density", density, "kg/m^3"))
+    for name, value, unit in values:
+        quantity = App.Units.Quantity(value)
+        _property(obj, name, quantity, unit, group="FEM Section")
+    if linear_density is not None:
+        quantity = App.Units.Quantity(linear_density)
+        _property(obj, "LinearDensity", quantity, "kg/mm", group="FEM Section")
+    _property(obj, "DensitySource", source, kind="App::PropertyString",
+              group="FEM Section")
+    _audit(obj)
+
+
 def asset_properties(obj, *, mass=None, material_name="", source=""):
     """Hardware mass is per item, not profile linear mass or material density."""
     _property(obj, "AssetVolume", obj.Shape.Volume, "mm^3")
@@ -89,9 +112,16 @@ def _audit(obj):
         warning="Catalogue/geometry or axis discrepancy >5%" if any(abs(v)>.05 for v in differences.values()) else "",
         axes="Centroidal asset XY; Ixy=integral(x*y); elastic axis moduli, not applied moments; unsymmetric bending needs full tensor",
         torsion="Unknown; PolarAreaInertia is not the torsion constant")), kind="App::PropertyString")
-    _property(obj, "MaterialStatus", "Explicit isotropic constants supplied" if hasattr(obj, "MaterialSource") else
-        "Unknown E, Poisson ratio and density; set_material required for FEM", kind="App::PropertyString",
-        group="Material Mechanics")
+    complete = all(hasattr(obj, name) for name in
+                   ("YoungsModulus", "PoissonRatio", "Density", "MaterialSource"))
+    if complete:
+        status = "Explicit isotropic constants supplied"
+    elif hasattr(obj, "Density"):
+        status = "Density supplied; Young's modulus and Poisson ratio are required for solid FEM"
+    else:
+        status = "Unknown E, Poisson ratio and density; set_material required for FEM"
+    _property(obj, "MaterialStatus", status, kind="App::PropertyString",
+              group="Material Mechanics")
 
 
 def set_material(profil, *, name, youngs_modulus, poisson_ratio, density, source):
@@ -159,9 +189,11 @@ def create_fem_material(body, *, analysis=None, material=None):
     A caller may explicitly supply a native FEM Material dictionary instead.
     """
     import ObjectsFem
-    if not body.isDerivedFrom("PartDesign::Body") or not body.Group:
+    from .api import steps
+    history = steps(body) if body.isDerivedFrom("PartDesign::Body") else []
+    if not history:
         raise ValueError("Choose a FrameLab profile or hardware Body")
-    init = body.Group[0]
+    init = history[0]
     profil = init.Profil if hasattr(init, "Profil") else init.Asset
     data = dict(material) if material is not None else material_dictionary(profil)
     for key, unit in (("YoungsModulus", "MPa"), ("Density", "kg/m^3")):

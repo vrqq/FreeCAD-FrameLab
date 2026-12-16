@@ -75,6 +75,17 @@ class Init(PostFeature):
         if prop == 'Profil':
             self.sync_alignment_ids(obj, json.loads(obj.Profil.AlignmentPoints) if obj.Profil else {'center': [0, 0, 0]})
 
+    def onDocumentRestored(self, obj):
+        """Restore the selected semantic ID after FreeCAD rebuilds the enum."""
+        saved = json.loads(obj.ProcessData or "{}").get("alignment_id")
+        points = json.loads(obj.Profil.AlignmentPoints) if obj.Profil else {"center": [0, 0, 0]}
+        self.sync_alignment_ids(obj, points)
+        if saved in points:
+            obj.AlignID = saved
+        super().onDocumentRestored(obj)
+        from ..core.api import _normalize_body_group
+        _normalize_body_group(body_of(obj))
+
     @staticmethod
     def sync_alignment_ids(obj, points):
         names = list(points)

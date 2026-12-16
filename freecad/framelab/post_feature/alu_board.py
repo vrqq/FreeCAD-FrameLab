@@ -14,7 +14,8 @@ from ..core.transaction import transaction
 def _source_key(obj):
     if obj is None:
         return None
-    init = body_of(obj).Group[0]
+    from ..core.api import steps
+    init = steps(body_of(obj))[0]
     profil = init.Profil
     return (feature_key(obj), obj.Path.hashCode(), init.ProcessData,
             profil.Slots if profil else None, profil.AlignmentPoints if profil else None)
@@ -191,8 +192,8 @@ def create_alu_board(items, *, slots=None, thickness=None, extension=0,
 
 def update_alu_board(item, *, inputs=None, slots=None, thickness=None, extension=None, obstacles=None):
     """Edit the Init or its Body, participating in the caller's transaction."""
-    from ..core.api import _check_cycles
-    init = item.Group[0] if item.isDerivedFrom('PartDesign::Body') else item
+    from ..core.api import _check_cycles, steps
+    init = steps(item)[0] if item.isDerivedFrom('PartDesign::Body') else item
     if not isinstance(getattr(init, 'Proxy', None), ALUBoardInit):
         raise ValueError("Select an ALUBoard Body or its Init")
     body = body_of(init)

@@ -283,8 +283,12 @@ class CoreTests(unittest.TestCase):
         first = add_miter(self.body, side="Start", extension=-5)
         second = add_miter(self.body, extension=10)
         names = [o.Name for o in steps(self.body)]
+        self.assertEqual(self.body.Group[0], self.body.BasePathReference)
+        self.assertEqual(self.body.Group[1], steps(self.body)[0])
         move_feature(second, 1)
         self.assertEqual([o.Name for o in steps(self.body)], [names[0], names[2], names[1]])
+        self.assertEqual(self.body.Group[0], self.body.BasePathReference)
+        self.assertEqual(self.body.Group[1], steps(self.body)[0])
         self.assertEqual(first.BaseFeature, second)
         self.valid(self.body.Tip, 42000)
         self.doc.undo()

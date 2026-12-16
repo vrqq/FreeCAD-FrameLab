@@ -54,10 +54,10 @@ class BoschMountTests(unittest.TestCase):
             self.assertLess(a.Rotation.inverted().multiply(b.Rotation).Angle, 1e-6)
 
     def test_xml_catalogue_is_lazy_preserves_occurrences_and_model_variants(self):
-        config = _config("bosch_rexroth")
-        self.assertEqual(len(config.RECORDS), 1105)
-        self.assertEqual(len({r["node"].get("ID") for r in config.RECORDS if r["node"].get("ID")}), 980)
-        self.assertGreater(len(config.FRAMELAB_ASSETS), 980)
+        config = _config("bosch_framepro")
+        self.assertEqual(len(config.RECORDS), 1251)
+        self.assertEqual(len({r["node"].get("ID") for r in config.RECORDS if r["node"].get("ID")}), 1126)
+        self.assertGreater(len(config.FRAMELAB_ASSETS), 1126)
         count = len(self.doc.Objects)
         with patch.object(Part, "read", side_effect=AssertionError("Catalogue loaded STEP")):
             records = asset_catalogue(refresh=True)
@@ -71,7 +71,7 @@ class BoschMountTests(unittest.TestCase):
 
     def test_all_available_bosch_sections_import_with_xml_slots(self):
         sections = [a for a in asset_catalogue() if a.path.startswith("bosch/") and a.kind == "profil" and a.available]
-        self.assertEqual(len(sections), 98)
+        self.assertEqual(len(sections), 107)
         for asset in sections:
             with self.subTest(asset=asset.path):
                 obj = link_vendor_asset(asset.path, self.doc, recompute=False)
@@ -91,7 +91,7 @@ class BoschMountTests(unittest.TestCase):
 
     def test_generic_t_connector_keeps_every_source_solid(self):
         key = "3842532195"
-        source = Part.read(str(ROOT/"devdoc/sources_bosch_framforge/highDetail"/(key+".stp")))
+        source = Part.read(str(ROOT/"vendor/bosch_framepro/Components/highDetail"/(key+".stp")))
         obj = link_vendor_asset("bosch/"+key, self.doc)
         self.assertEqual(len(obj.Shape.Solids), len(source.Solids))
         self.assertAlmostEqual(obj.Shape.Volume, source.Volume, places=4)

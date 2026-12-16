@@ -83,6 +83,18 @@ class PointLine:
         self._snapshot = None
 
 
+def revert_edge(line):
+    """Swap a PointLine's linked endpoints in one undoable operation."""
+    if not isinstance(getattr(line, "Proxy", None), PointLine):
+        raise ValueError("Select a Line created by LineFromPoint")
+    with transaction(line.Document, "RevertEdge"):
+        start, end = line.StartPoint, line.EndPoint
+        line.StartPoint = end
+        line.EndPoint = start
+        line.Document.recompute()
+    return line
+
+
 def create_line(start, end, *, parent=None):
     """Links are (object, ['VertexN']) or points; parent is a Part or Assembly."""
     start = start if isinstance(start, tuple) else (start, [""])

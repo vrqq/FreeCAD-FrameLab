@@ -8,7 +8,26 @@ from .transaction import transaction
 
 
 def steps(body):
-    return [obj for obj in body.Group if isinstance(getattr(obj, "Proxy", None), PostFeature)]
+    history = [obj for obj in body.Group
+               if isinstance(getattr(obj, "Proxy", None), PostFeature)]
+    initial = [obj for obj in history if getattr(obj, "FeatureType", "") == "Init"]
+    return initial + [obj for obj in history if obj not in initial]
+
+
+def _normalize_body_group(body, order=None):
+    """Keep the attachment reference first and Init first in the history."""
+    history = steps(body) if order is None else list(order)
+    initial = [obj for obj in history if getattr(obj, "FeatureType", "") == "Init"]
+    history = initial + [obj for obj in history if obj not in initial]
+    feature_set = {obj for obj in body.Group
+                   if isinstance(getattr(obj, "Proxy", None), PostFeature)}
+    history += [obj for obj in body.Group if obj in feature_set and obj not in history]
+    reference = getattr(body, "BasePathReference", None)
+    other = [obj for obj in body.Group if obj not in feature_set and obj != reference]
+    members = ([reference] if reference in body.Group else []) + history + other
+    if list(body.Group) != members:
+        body.Group = members
+    return history
 
 
 def _view(obj):
@@ -59,13 +78,10 @@ def _initial_body_label(profil):
 
 
 def _rewire(body, order):
+    order = _normalize_body_group(body, order)
     body.Tip = None
     for obj in steps(body):
         obj.BaseFeature = None
-    # Preserve non-feature Group members, if any.
-    members = set(steps(body))
-    other = [obj for obj in body.Group if obj not in members]
-    body.Group = list(order) + other
     for index, obj in enumerate(order):
         obj.BaseFeature = order[index - 1] if index else None
         obj.touch()
@@ -125,6 +141,7 @@ def create_body(base_path, profil, *, parent=None, name="ProfileBody",
         init.Angle = angle
         from .attachment import attach_body
         attach_body(body, link)
+        _normalize_body_group(body, [init])
         init.ReferenceDirection = default_reference_direction(body) if reference_direction is None else reference_direction
         _view(init)
         body.Tip = init
