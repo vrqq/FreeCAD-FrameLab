@@ -12,6 +12,9 @@ Run the following from the repository root. The [runner](../freecad/slvsketch/de
 # Automated inside the managed sandbox. Builds C++, runs CTest and drives Qt offscreen.
 python3 freecad/slvsketch/dev/run_tests.py
 
+# Run only selected offscreen cases with the existing build.
+python3 freecad/slvsketch/dev/run_tests.py --gui-test ViewTests.test_drag_line_translates_both_ends_once ViewTests.test_line_snap_to_segment
+
 # Read the last Cocoa checklist without running FreeCAD or changing any report.
 python3 freecad/slvsketch/dev/run_tests.py --review-status
 
@@ -180,11 +183,16 @@ assert abs(sketch.ActualLength.Value - 17) < 1e-6
 | `add_point(xyz)`, `add_line(start, end)`, `add_polyline(points, closed=False)`, `add_rectangle(start, end, wrkpl=...)` | Local XYZ triples or existing point handles. Snapping creates separate point records and explicit coincidence. Composite commands return line handles in order. |
 | `add_circle(center, radius)`, `add_arc(center, start, end, wrkpl=...)`, `add_cubic(points)` | Circle uses an optional workplane or U/V orientation. Arcs require a plane. Supply four ordered Bézier points. |
 | `add_workplane(origin, u, v=None)` | Origin triple or point handle. Supply two direction triples, two line handles, or one line, normal or plane handle. A single line defines the normal. Fixed handles follow their sources. Movable supports are captured at creation. |
+| `define_workplane(position, orientation="XY", points=(), handle=None)` | Create a saved plane or update one by handle. Supply three signed millimeter values or strings such as `"=VarSet.Height"`. Orientation is a principal plane name or an XYZ normal. One or three point handles establish linked supports. |
+| `preview_geometry(points, **options)`, `edit_geometry(points, **options)` | Map point IDs to sketch-local XYZ targets. Optional `normals` and `radii` map normal and distance handles to axis pairs and millimeter values. Apply all inputs in one transaction on commit. |
 | `add_external(source, names, project=0)` | Return accepted reference handles. Zero preserves actual 3D geometry. A fixed plane handle requests projection. |
 | `add_constraint(kind, **fields)`, `edit_constraint(h, **fields)` | Use actual header field names. For selection-based calls use `constraints.prepare` or `constraints.alignment` from the constraints module. |
 | `expose_dimension(h, name)`, `measure(name, *points)`, `set_label_offset(h, (dx, dy))` | Native driving property, read-only point distance or angle ABC, and label offset in logical pixels. |
 | `add_reference_dimension(kind, fields, name=None, mode=None, offset=None)`, `remove_measurement(name)` | Associative measurement and label without a driving equation. Use the returned name for the reference property. |
 | `preview_move(h, xyz)`, `move_point(h, xyz)`, `solve()` | Return a solved preview without changing the document, commit a drag, or force document evaluation and return status and DOF. |
+| `preview_move_line(h, delta)`, `move_line(h, delta)` | Apply a sketch-local XYZ displacement to both endpoint guesses. The solver enforces existing constraints. |
+| `preview_resize_circle(h, radius, point=0)`, `resize_circle(h, radius, point=0)` | Preview or commit a radius in mm. A point handle supplies the projected radius and a native point-on-circle constraint. |
+| `snap_to_line(point, line, wrkpl=0)` | Add a point-on-line constraint with soft preferences for the picked position and the editable target endpoints. |
 | `add_intersection(first, second)`, `split_line(line, point)` | Explicit straight-segment intersection and split. See [Drawing and editing](#drawing-and-editing). |
 | `set_construction(handles, enabled=True)`, `delete(handles=(), constraints=())` | Edit selected items. Deleting an owned endpoint removes its drawing item. The constraint namespace is separate. |
 
@@ -288,12 +296,39 @@ Default to **Free 3D**. Show the current mode and drawing plane below the naviga
 
 Switching modes affects future operations. Never rewrite existing point types or constraint workplanes implicitly. For a line from (0, 0, 0) to (3, 4, 12), spatial distance is 13 mm, XY distance is 5 mm and signed projection along +Z is 12 mm. These are three distinct commands or choices.
 
+In **In Workplane** mode the drawing tools show FreeCAD's plane icon in the lower-right corner, including the Circle and Arc dropdowns. Returning to Free 3D or closing the editor restores the original icons.
+
 - Provide XY, XZ and YZ at the local origin or through a selected point. Support a point and two nonparallel lines, a point and a normal, an existing workplane and a planar FreeCAD face. Reject undefined orientations and preserve handedness.
 - A temporary drawing plane captures a frame. An associative plane follows fixed or linked inputs during recompute. Report a missing input. Avoid cyclic definitions from movable geometry in the same solving stage.
 - In Free 3D, snapping to an existing point uses its actual XYZ location. For a continuing polyline, translate the temporary plane parallel to itself through that point. For example, after snapping from XY at Z=0 to a point at Z=50, the next unsnapped point starts at Z=50.
 - In Workplane, keep the UV representation. Distinguish snapping to a projection from joining points in space. An off-plane projected snap cannot establish shared spatial identity. When both points already belong to the same plane, prefer the two independent in-plane coincidence equations.
+- With **Line**, pick either endpoint on the interior of a straight segment to add a native point-on-line constraint. Point snaps take priority. Picking uses the visible segment, while the constraint allows sliding along its infinite supporting line. Workplane snaps use the projection onto the active plane.
 - Provide X/Y/Z directional locks and axis/plane alignment tools through native reference geometry and constraints. Horizontal and Vertical use workplane axes. Horizontal in XY fixes equal Y and still permits different Z for free points.
 - Support points, lines, polylines, rectangles, circles, planar arcs, cubic Béziers and construction geometry. Crossing curves do not automatically split or publish a new vertex. For two actual crossing straight segments, **Intersection point** uses the unique OCC section vertex as the initial point and adds two native point-on-line constraints. Unconstrained lines can move during that solve. A crossing in screen projection alone is insufficient. For **Split**, select an editable straight segment followed by an existing interior point on the same plane where applicable. The first half retains the line handle, both outer endpoints retain their handles, and the new endpoints are constrained to the selected point. Resolve ambiguous whole-line constraints before splitting.
+
+### Temporary and saved planes
+
+The upper-right selector shows the mode, each named plane with its entity ID, and the drawing frame's origin and unit normal. In **Free 3D**, choose **Temporary...** to open a dialog. Enter the origin in millimeters and select XY, XZ, YZ or **Custom** with a nonzero normal. **OK** updates the drawing frame without creating records or an undo entry. Double-click the origin or normal to edit the temporary plane. Picking a saved plane or entering **In Workplane** leaves the temporary frame. Plane-relative typed coordinates and angles on a temporary plane set initial geometry only. Length and radius can still drive spatial geometry. Arcs and projected external geometry require a saved plane.
+
+Choose **Workplane** in the toolbar or Tasks, or **New Plane...** in the selector. Select points before invoking the command. With no point selected, enter an absolute origin. One point supplies a linked origin. Select a point and one line to use the line as the normal, or a point and two nonparallel lines to supply directions. With three points, the first is the origin, the second sets U and the third defines the positive V side. Linked origins use sketch-local XYZ offsets. Move a support and its plane follows. The editor rejects collinear triples, deletion of a required support and solver feedback that fails to stabilize.
+
+For example, enter `=VarSet.Height` in Z to drive a plane from a variable. The sketch owns signed distance properties such as `Plane16X`, `Plane16Y` and `Plane16Z`. Select the plane in the tree or the selector to edit it in Properties. Replacing a formula with a number clears the binding. Imported faces remain read-only.
+
+Set **Name** in Properties to rename a workplane in the current sketch. The principal planes default to XY, XZ and YZ. Their names are editable and their geometry stays fixed. Clearing a name restores the default. The selector shows `XY (E9)` and plane-bound entities show their support, for example `E16 Line [XY (E9 Plane)]`. Free geometry has no plane suffix.
+
+In **Free 3D**, a rectangle uses the drawing frame for its initial direction. Four spatial lines share coincident corners, a pair of private diagonals bisect each other, and adjacent sides are perpendicular. This leaves eight degrees of freedom before snaps and dimensions. In **In Workplane**, a rectangle uses UV points and in-plane horizontal and vertical constraints.
+
+### Editing geometry and transforming a selection
+
+Drag from empty space toward the right to select enclosed geometry with a solid blue window. Drag toward the left to select intersecting geometry with a dashed green window. Vertices and curve centers are tested independently of edges. Ctrl or Command adds to the selection. Esc or right-click cancels the box. These picks use the projected edit geometry and leave document selection unchanged.
+
+Select a point or curve to edit its control points in the separate **Properties** task box below **SlvSketch**. Each row shows X, Y and Z in native quantity inputs. Enter a length such as `2.5 cm`, then press Enter or choose **Apply**. Circles also expose their radius. Constraints can affect the final values.
+
+Use the **fx** button on a coordinate or type `=` to open FreeCAD's expression editor. An accepted formula drives a signed projected distance from the sketch origin along the corresponding sketch axis. The field reuses an existing matching coordinate dimension when available. Canceling the editor discards any provisional dimension.
+
+Select one or more editable points or curves, then press **G** or choose **Transform**. The toolbar and Tasks button share FreeCAD's Transform icon. Drag a colored arrow to move or a quarter arc to rotate. The handles follow FreeCAD's axis colors and dragger scale. An axis facing the camera appears at the center and accepts a vertical drag. The six fields show translation in millimeters and rotation in degrees. They use the shared workplane if every point belongs to it, otherwise the active bound plane or the sketch XYZ axes. Rotation uses the mean of the distinct selected control points and proceeds about U, V and W in order. Plane-bound selections allow in-plane motion and rotation about W.
+
+Each preview starts from the committed sketch. **OK** or Enter commits one transaction. **Cancel** or Esc restores the original view without a document edit.
 
 ### Reading geometry in edit mode
 
@@ -308,6 +343,7 @@ Line and Polyline show cursor coordinates, then the live length and angle. Type 
 Use the Circle and Arc toolbar dropdowns, the task panel selector or **M** to change construction method. Switching methods starts a fresh pick sequence. Both tools follow Sketcher's `ContinuousCreationMode`.
 
 - **Circle** takes a center and a point on the rim. The size field follows Sketcher's dimensioning preferences, defaulting to diameter. Radius is used when radius is enabled and diameter is disabled.
+- Drag a circle's rim to resize it in its own plane or drag the center to move it. Esc discards the preview. A driving diameter or radius must be edited through its dimension. A point snap adds a point-on-circle constraint. A line or circle hit sets the radius from the picked position without adding tangency. Points, line and polyline endpoints, and new circle centers can also snap to an existing circle's rim.
 - **Arc** takes a center, start and end. A full circle previews the radius and starting direction. The next pick shows a signed sweep with radial guides. Move through 180° to draw a major arc. Clockwise input reverses the saved endpoints and their snaps to preserve SolveSpace's counterclockwise convention. Typed radius and sweep become driving constraints. The starting direction sets the initial geometry.
 - **Three rim points** uses three points on the circle. For an arc, pick both endpoints first, then a point on the intended arc. A collinear third pick leaves the first two available for retry. The preview and final geometry use the same OpenCASCADE arc construction. Snapped rim points use native point-on-circle constraints. In free 3D these have SolveSpace's cylinder semantics. Use a shared workplane when coplanarity must be enforced.
 
@@ -348,7 +384,7 @@ Before each viewport paint, update the Coin translations, leader strokes and hit
 
 Paint edit axes, drawing hints and transient dimension placement in mouse-transparent Qt overlays. Project the local axes through the sketch's global placement and the active camera. Clip the lines to the viewport so they stay out of picking, Fit All, the feature shape and solver records. In a view along an axis, show its end as a ring. Use `paint_tip_frame` for drawing hints, axis letters, dimension previews and committed Coin tags. The common frame uses white at alpha 215/255 and a one-device-pixel outline. Preserve readable text on dark themes with explicit ink colors for normal, active, locked and invalid values.
 
-The Intersection command depicts two crossing lines with a highlighted vertex. External geometry keeps the Sketcher external intersection artwork. Coincident uses Sketcher's native icon in the toolbar and task tree and a filled dot in the viewport. The icon helper registers the local SVG directory on first use, including when scripts load the commands directly.
+Create SlvSketch uses a sketch with a lowercase `slvs` badge. The Intersection command depicts two crossing lines with a highlighted vertex. External geometry keeps the Sketcher external intersection artwork. Coincident uses Sketcher's unified command icon in the toolbar and task tree and ⦿ in the viewport. The Properties section shows the selected constraint ID followed by one tree path per operand, such as `E19 Line / E18 UV Point`. A point-on-line leader follows the constrained point. The icon helper registers the local SVG directory on first use, including when scripts load the commands directly.
 
 For geometric relations such as parallel or equal length, show the same constraint number and Sketcher command icon on each participating object. Clicking either badge selects one constraint and highlights its operands. Each badge has a separate offset in `operand_offsets[constraint][entity]` using string keys. Existing `offsets[constraint]` values supply the starting position. Keep a single annotation for incidence, midpoint and dimension constraints. Double-click a dimension to edit its value or native expression. Keep label offsets through view changes and document restore. Show native DOF and diagnostics. Highlight the entities and constraints associated with a reported failure.
 

@@ -6,7 +6,7 @@ import FreeCAD as App
 import FreeCADGui as Gui
 from PySide6 import QtCore, QtWidgets
 
-from .. import preferences, shape
+from .. import preferences, shape, slvs
 from ..i18n import tr
 from . import constraints, curves
 from .interaction import Viewport
@@ -55,7 +55,7 @@ class Editor:
         self.obj, self.doc = obj, obj.Document
         self.gui_doc = Gui.getDocument(self.doc.Name)
         self.tool = self.viewport = self.panel = None
-        self.dimension = None
+        self.dimension = self.transform = None
         self.points = []
         self._snaps = []
         self.selection, self.selected_constraints = [], []
@@ -80,7 +80,6 @@ class Editor:
 
     def constraint_frame(self, kind, fields):
         """Keep actual point/line contact unless projection was explicitly selected."""
-        from .. import slvs
         if kind != slvs.SLVS_C_PT_ON_LINE or self.projected is not None:
             return self.constraint_plane
         entities = self.viewport.scene.geo.entities
@@ -136,7 +135,7 @@ class Editor:
 
     def _show_panel(self):
         self.panel = TaskPanel(self)
-        self.panel.form.destroyed.connect(self._panel_destroyed)
+        self.panel.main.destroyed.connect(self._panel_destroyed)
         Gui.Control.showDialog(self.panel, self.gui_doc)
 
     def _panel_destroyed(self, *_):
@@ -177,6 +176,9 @@ class Editor:
         if _active is not self:
             return
         _active = None
+        if self.viewport is not None and self.viewport.mode == "In Workplane":
+            from .commands import workplane_icons
+            workplane_icons(False)
         if self._observing:
             App.removeDocumentObserver(self)
         if self._mdi is not None:
@@ -226,6 +228,8 @@ class Editor:
 
     def refresh(self):
         self._pending = False
+        if self.transform and self.transform.original != self.obj.Records:
+            self.cancel()
         if self._rejected_records is not None and self.obj.Records != self._rejected_records:
             self.clear_trial()
         if self.dimension is not None and self.dimension.staged is not None:
@@ -240,7 +244,7 @@ class Editor:
             if field == "entities" and any(h and h not in current for h in self._snaps):
                 self.cancel()
         self.obj.ViewObject.SwitchNode.whichChild.setValue(-1)
-        self.viewport.refresh(data)
+        self.viewport.refresh(self.transform.preview if self.transform else data)
         if self.ensure_panel():
             self.panel.refresh(data)
         self._sync_selection()
@@ -290,6 +294,9 @@ class Editor:
     def mode_changed(self):
         # None is automatic. A drawing plane alone does not request projected contact.
         self.projected = None if self.viewport.mode == "In Workplane" else False
+        if active() is self:
+            from .commands import workplane_icons
+            workplane_icons(self.viewport.mode == "In Workplane")
         if self.ensure_panel():
             self.panel.sync_projection()
         self.cancel()
@@ -300,11 +307,28 @@ class Editor:
         self.selected_constraints.clear()
         self.tool = "Dimension"
         self.viewport.set_tool(self.tool)
+        self.panel.sync_properties()
         try:
             self.dimension = DimensionTool(self, mode)
         except Exception:
             self.cancel()
             raise
+
+    def start_transform(self):
+        from .transform import Transform
+        if self.transform or self.viewport.press:
+            return
+        self.cancel()
+        tool = Transform(self)
+        self.selected_constraints.clear()
+        self.transform = tool
+        self.tool = "Transform"
+        self.viewport.set_tool(self.tool)
+        self.viewport.labels.dragger = tool
+        self._sync_selection()
+        self.viewport.widget.setFocus()
+        self.viewport.refresh()
+        self.message("Drag an arrow or arc. Enter accepts. Esc cancels.")
 
     def escape(self):
         """Cancel a pick/operation first. Only an idle Esc may leave editing."""
@@ -319,14 +343,21 @@ class Editor:
 
     def start_tool(self, tool):
         self.cancel()
+        if self.viewport.temporary and tool in ("Arc", "Arc3"):
+            raise ValueError(tr("Choose a saved workplane for this tool."))
         self.select(0)
         self.tool = tool
         self.viewport.set_tool(tool)
         self.panel.sync_curve()
+        self.panel.sync_properties()
         self._prompt()
 
     def cancel(self):
         self.clear_trial()
+        if self.transform:
+            self.transform = None
+            self.viewport.labels.dragger = None
+            self.viewport.refresh()
         if self.dimension is not None:
             self.dimension.close()
             self.dimension = None
@@ -342,6 +373,7 @@ class Editor:
         if self.ensure_panel():
             self.panel.sync_import()
             self.panel.sync_curve()
+            self.panel.sync_properties()
         self.message("Select geometry or start a drawing tool.")
 
     def _prompt(self):
@@ -391,22 +423,43 @@ class Editor:
 
     def _draw(self):
         proxy = self.obj.Proxy
-        args = [h or pt for pt, h in zip(self.points, self._snaps)]
+        # Point handles create a coincidence. Curve hits supply an exact XYZ
+        # and need a separate constraint on the newly created control point.
+        geo = self.viewport.scene.geo
+        curves_hit = {i: h for i, h in enumerate(self._snaps) if h and
+                      geo.entities[h]["type"] in (slvs.SLVS_E_LINE_SEGMENT, slvs.SLVS_E_CIRCLE)}
+        args = [pt if i in curves_hit else h or pt
+                for i, (pt, h) in enumerate(zip(self.points, self._snaps))]
         plane = self.viewport.plane if self.viewport.mode == "In Workplane" else 0
+
+        def attach(i, point):
+            target = curves_hit.get(i)
+            if target:
+                if geo.entities[target]["type"] == slvs.SLVS_E_LINE_SEGMENT:
+                    proxy.snap_to_line(point, target, wrkpl=plane)
+                else:
+                    proxy.add_constraint(slvs.SLVS_C_PT_ON_CIRCLE, ptA=point, entityA=target)
+
         with proxy.batch("SlvSketch " + tr(self.tool.removesuffix("3"))):
-            if self.tool in ("Arc", "Arc3", "Rectangle"):
+            if self.tool in ("Arc", "Arc3"):
                 plane = self.viewport.plane
             options = dict(wrkpl=plane, construction=self.construction)
             if self.tool in ("Line", "Polyline"):
                 line = proxy.add_line(*args, **options)
+                if curves_hit:
+                    for i, point in enumerate(proxy.endpoints(line)):
+                        attach(i, point)
                 self.viewport.hints.apply_line(proxy, line)
                 return line
             if self.tool == "Point":
                 result = proxy.add_point(*args, **options)
+                attach(0, result)
             elif self.tool == "Rectangle":
-                result = proxy.add_rectangle(*args, **options)
+                result = proxy.add_rectangle(*args, frame=self.viewport.drawing_frame, **options)
             elif self.tool in curves.TOOLS:
                 result = curves.add(self, args, options)
+                if self.tool == "Circle" and 0 in curves_hit:
+                    attach(0, proxy.entity(result)["point"][0])
             elif self.tool == "Cubic":
                 return proxy.add_cubic(args, **options)
             else:
@@ -453,6 +506,8 @@ class Editor:
 
     def external(self, project=False):
         """Allow native subelement selection while the preview is active."""
+        if project and self.viewport.temporary:
+            raise ValueError(tr("Choose a saved workplane for this tool."))
         selected = []
         for source, names in _native_selection(self.doc):
             if source == self.obj:
@@ -491,4 +546,5 @@ class Editor:
         self.tool = "Project" if project else "External"
         self.viewport.set_tool(self.tool)
         self.panel.sync_import()
+        self.panel.sync_properties()
         self.message("Select external vertices, edges or a planar face, then click Import selection.")

@@ -292,7 +292,8 @@ def _options(editor, kind, fields, handle=None, *, mode=None, allow_reference=Tr
     form = Qt.QFormLayout(dialog)
     if fields.get('wrkpl'):
         plane = fields['wrkpl']
-        title = next((k for k, v in editor.data['planes'].items() if v == plane), tr('Plane {0}', plane))
+        from .workplane import plane_names
+        title = plane_names(editor.data).get(plane, tr('Plane {0}', plane))
         form.addRow(tr('Workplane'), Qt.QLabel(title))
 
     name = editor.data['dimensions'].get(str(handle), '')
@@ -388,6 +389,8 @@ def _geometric(editor, kind):
         parts = [(kind, spec.prepare(editor.data, kind, editor.selection, editor.constraint_plane))]
     else:
         # H/V are intrinsically planar, even while drawing unconstrained XYZ points.
+        if editor.viewport.temporary:
+            raise ValueError(tr("Choose a saved workplane for this tool."))
         parts = spec.horizontal_vertical(editor.data, editor.selection, editor.viewport.plane,
                                          None if kind == "horver" else kind)
     proxy = editor.obj.Proxy

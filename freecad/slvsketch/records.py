@@ -112,10 +112,34 @@ def _basis(data, geo, u, v):
     if e['type'] in (s.SLVS_E_NORMAL_IN_2D, s.SLVS_E_NORMAL_IN_3D):
         return geo.axes(u)
     # A line normal fixes only Z. Seed U with the least parallel principal axis.
-    x, y, z = normal = _unit(_line_direction(data, geo, u))
+    return normal_axes(_line_direction(data, geo, u))
+
+
+def normal_axes(direction):
+    x, y, z = normal = _unit(direction)
     i, j, k = axis = min((_X, _Y, _Z), key=lambda a: abs(_dot(a, normal)))
     vertical = _unit((y*k - z*j, z*i - x*k, x*j - y*i))
-    return tuple(a - _dot(axis, normal) * n for a, n in zip(axis, normal)), vertical
+    return _unit(tuple(a - _dot(axis, normal) * n for a, n in zip(axis, normal))), vertical
+
+
+def drawing_frame(data, position, orientation, points=()):
+    """Construct a temporary or persistent frame in sketch-local coordinates."""
+    geo = shape.index(data)
+    position = _xyz(data, position, geo)
+    if len(points) not in (0, 1, 3):
+        raise ValueError(tr("Select one origin point or three plane points."))
+    if points:
+        base = geo.point(points[0])
+        position = tuple(a+b for a, b in zip(base, position))
+    if len(points) == 3:
+        u, v = (tuple(a-b for a, b in zip(geo.point(p), base)) for p in points[1:])
+        q = quaternion(u, v)
+        return position, s.quaternion_u(q), s.quaternion_v(q)
+    if isinstance(orientation, str):
+        if orientation not in data["planes"]:
+            raise ValueError(tr("Choose XY, XZ, YZ or a normal vector."))
+        return position, *geo.frame(data["planes"][orientation])[1:]
+    return position, *normal_axes(orientation)
 
 
 def add_workplane(data, origin, u, v=None, *, group=1, external=False, construction=True):
@@ -148,19 +172,35 @@ def add_workplane(data, origin, u, v=None, *, group=1, external=False, construct
 
 def refresh_workplanes(data, item=None):
     """Resolve fixed supports in creation order, including interleaved projections."""
+    changed = False
     for owner in data['items'] if item is None else (item,):
         support = owner.get('support')
-        if not support:
+        definition = owner.get("plane_inputs")
+        if not support and not definition:
             continue
         geo = shape.index(data)
         plane = geo.entities[owner['h']]
         params = {p['h']: p for p in data['params']}
-        for h, values in (
-            (plane['point'][0], _xyz(data, support['origin'], geo)),
-            (plane['normal'], quaternion(*_basis(data, geo, support['u'], support['v']))),
-        ):
+        if definition and definition["orientation"] == "Existing":
+            base = definition["position"]
+            if definition["points"]:
+                origin = geo.point(definition["points"][0])
+                base = tuple(a+b for a, b in zip(origin, base))
+            if support:
+                u, v = _basis(data, geo, support["u"], support["v"])
+            else:
+                u, v = geo.axes(plane["normal"])
+        elif definition:
+            base, u, v = drawing_frame(data, definition["position"], definition["orientation"],
+                                       definition["points"])
+        else:
+            base = _xyz(data, support['origin'], geo)
+            u, v = _basis(data, geo, support['u'], support['v'])
+        for h, values in ((plane['point'][0], base), (plane['normal'], quaternion(u, v))):
             for ph, value in zip(geo.entities[h]['param'], values):
+                changed |= abs(params[ph]['val'] - value) > 1e-9
                 params[ph]['val'] = value
+    return changed
 
 
 def _coordinates(data, xyz, wrkpl, geo=None):
@@ -218,10 +258,30 @@ def add_polyline(data, points, *, closed=False, wrkpl=0, construction=False,
     return lines
 
 
-def add_rectangle(data, start, end, *, wrkpl, construction=False):
-    """Create four lines on the requested plane from opposite corners."""
+def add_rectangle(data, start, end, *, wrkpl=0, frame=None, construction=False):
+    """Use the drawing frame for initial orientation, and only bind UV geometry in plane mode."""
     if not wrkpl:
-        raise ValueError('Rectangle requires a workplane')
+        a, b = _xyz(data, start), _xyz(data, end)
+        u = _unit(frame[1]) if frame is not None else _X
+        width = _dot(tuple(y-x for x, y in zip(a, b)), u)
+        corner = tuple(x + width*i for x, i in zip(a, u))
+        opposite = tuple(x - width*i for x, i in zip(b, u))
+        if min(abs(width), dist(corner, b)) <= 1e-9:
+            raise ValueError('Rectangle width and height must be nonzero')
+        lines = add_polyline(data, [start, corner, end, opposite], closed=True, construction=construction)
+        # Bisecting both diagonals gives a spatial parallelogram. One right
+        # angle makes it rectangular without constraining its orientation.
+        corners = [endpoints(data, line)[0] for line in lines]
+        midpoint = _point(data, tuple((x+y)*.5 for x, y in zip(a, b)), 2, 0)
+        owned = [midpoint]
+        for i in range(2):
+            diagonal = _entity(data, s.SLVS_E_LINE_SEGMENT, 2, point=corners[i::2])
+            owned.append(diagonal)
+            add_constraint(data, s.SLVS_C_AT_MIDPOINT, ptA=midpoint, entityA=diagonal)
+        data.setdefault("dimension_axes", {})[str(midpoint)] = dict(
+            mode="rectangle", plane=0, owned=owned, refs=corners)
+        add_constraint(data, s.SLVS_C_PERPENDICULAR, entityA=lines[0], entityB=lines[1])
+        return lines
     origin, u, v = shape.frame(data, wrkpl)
     a, b = _coordinates(data, start, wrkpl)
     c, d = _coordinates(data, end, wrkpl)
@@ -354,6 +414,91 @@ def move_point(data, h, xyz):
     for ph, value in zip(point['param'], values):
         params[ph]['val'] = value
     return tuple(point['param'])
+
+
+def edit_geometry(data, points, *, normals=None, radii=None):
+    """Set point, circle orientation and radius guesses in one solver pass."""
+    geo = shape.index(data)
+    params = {p["h"]: p for p in data["params"]}
+    dragged = []
+
+    def assign(h, kinds, values):
+        entity = geo.entities[h]
+        if entity["group"] != 2 or entity["type"] not in kinds:
+            raise ValueError(tr("Select editable points or curves."))
+        for ph, value in zip(entity["param"], values, strict=True):
+            params[ph]["val"] = value
+            dragged.append(ph)
+
+    for h, xyz in points.items():
+        plane = geo.entities[h]["wrkpl"]
+        values = _coordinates(data, xyz, plane, geo)
+        if plane:
+            origin, u, v = geo.frame(plane)
+            projected = tuple(o + values[0]*a + values[1]*b for o, a, b in zip(origin, u, v))
+            if dist(projected, xyz) > 1e-7:
+                raise ValueError(tr("Keep workplane points on their plane."))
+        assign(h, _POINT, values)
+    # A rigid transform of a spatial rectangle also moves the private
+    # midpoint. Starting it at the old location biases the solved translation.
+    for key, info in data.get("dimension_axes", {}).items():
+        if info["mode"] == "rectangle" and all(h in points for h in info["refs"]):
+            center = tuple(sum(coords)/4 for coords in zip(*(points[h] for h in info["refs"])))
+            assign(int(key), _POINT, center)
+    for h, axes in (normals or {}).items():
+        assign(h, (s.SLVS_E_NORMAL_IN_3D,), quaternion(*axes))
+    for h, radius in (radii or {}).items():
+        if not isfinite(radius) or radius <= 0:
+            raise ValueError("Circle radius must be positive")
+        assign(h, (s.SLVS_E_DISTANCE,), (radius,))
+    return tuple(dragged)
+
+
+def resize_circle(data, h, radius, point=0):
+    """Set the radius guess and optionally attach an existing point to the rim."""
+    circle = _find(data["entities"], h)
+    if circle["type"] != s.SLVS_E_CIRCLE or circle["group"] != 2:
+        raise ValueError(tr("Select an editable circle."))
+    if any(c["type"] == s.SLVS_C_DIAMETER and c["entityA"] == h for c in data["constraints"]):
+        raise ValueError(tr("Edit the driving radius or diameter constraint."))
+    if point:
+        geo = shape.index(data)
+        center = geo.point(circle["point"][0])
+        delta = tuple(x-y for x, y in zip(geo.point(point), center))
+        radius = hypot(*(_dot(delta, axis) for axis in geo.axes(circle["normal"])))
+    if radius <= 1e-7 or not isfinite(radius):
+        raise ValueError("Circle radius must be positive")
+    if point and not any(c["type"] == s.SLVS_C_PT_ON_CIRCLE and c["entityA"] == h
+                         and c["ptA"] == point for c in data["constraints"]):
+        add_constraint(data, s.SLVS_C_PT_ON_CIRCLE, ptA=point, entityA=h)
+    return edit_geometry(data, {}, radii={circle["distance"]: radius})
+
+
+def move_line(data, h, delta):
+    """Translate both endpoint guesses before a single constrained solve."""
+    geo = shape.index(data)
+    line = geo.entities[h]
+    if line['type'] != s.SLVS_E_LINE_SEGMENT or line['group'] != 2:
+        raise ValueError(tr('Select an editable line.'))
+    dx, dy, dz = delta
+    dragged = []
+    for point in line['point'][:2]:
+        x, y, z = geo.point(point)
+        dragged.extend(move_point(data, point, (x + dx, y + dy, z + dz)))
+    return tuple(dragged)
+
+
+def snap_to_line(data, point, line, *, wrkpl=0):
+    """Prefer the picked location while libslvs initializes the line parameter."""
+    geo = shape.index(data)
+    target = geo.entities[line]
+    if target["type"] != s.SLVS_E_LINE_SEGMENT:
+        raise ValueError("Expected a line segment")
+    points = (point, *target["point"][:2])
+    dragged = tuple(p for h in points if geo.entities[h]["group"] == 2
+                    for p in geo.entities[h]["param"])
+    constraint = add_constraint(data, s.SLVS_C_PT_ON_LINE, ptA=point, entityA=line, wrkpl=wrkpl)
+    return constraint, dragged
 
 
 def set_construction(data, h, construction=True):
@@ -516,8 +661,11 @@ def delete(data, handles=(), constraints=()):
             removed.update(item['owned'])
     if selected - removed:
         raise ValueError('Cannot delete a principal reference or an unknown entity')
+    from . import dimensions
+    omitted, helpers = dimensions.prune(data, selected, omitted)
     for item in data['items']:
         support = {h for h in item.get('support', {}).values() if isinstance(h, int)}
+        support.update(item.get("plane_inputs", {}).get("points", ()))
         if item['h'] not in removed and removed.intersection(support | {item.get('project')}):
             raise ValueError(tr('Cannot delete a reference used by item {0}', item['h']))
 
@@ -536,4 +684,4 @@ def delete(data, handles=(), constraints=()):
         used = {p for e in survivors for p in e.get('param', ())}
         data['params'] = [p for p in data['params'] if p['h'] in used]
         _repair_coincidence(data, entities, before, removed)
-    return sorted(removed)
+    return sorted(removed | helpers)

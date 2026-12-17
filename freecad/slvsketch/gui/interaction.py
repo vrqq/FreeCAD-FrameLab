@@ -8,7 +8,7 @@ from PySide6 import QtCore, QtWidgets
 from pivy import coin
 
 from . import inspection, rendering, workplane
-from .. import shape
+from .. import shape, slvs
 from ..i18n import tr
 
 _E = QtCore.QEvent.Type
@@ -59,13 +59,35 @@ def _distance2(a, b):
     return QtCore.QPointF.dotProduct(d, d)
 
 
-def _segment_distance2(point, a, b):
+def _segment_fraction(point, a, b):
     d = b - a
     length = QtCore.QPointF.dotProduct(d, d)
     if not length:
-        return _distance2(point, a)
+        return 0.
     t = QtCore.QPointF.dotProduct(point-a, d) / length
-    return _distance2(point, a + d * max(0., min(1., t)))
+    return max(0., min(1., t))
+
+
+def _box_hits(points, paths, start, end):
+    """Sketcher window selection encloses curves. Crossing also hits through-segments."""
+    rect = QtCore.QRectF(start, end).normalized()
+    crossing = start.x() > end.x()
+
+    def intersects(a, b):
+        dx, dy = b.x()-a.x(), b.y()-a.y()
+        return rendering._clip_interval(((a.x()-rect.left(), dx), (rect.right()-a.x(), -dx),
+                                         (a.y()-rect.top(), dy), (rect.bottom()-a.y(), -dy)),
+                                        0., 1.) is not None
+
+    hits = [h for h, point in points.items() if rect.contains(point)]
+    for h, path in paths.items():
+        if crossing:
+            selected = any(intersects(a, b) for a, b in zip(path, path[1:]))
+        else:
+            selected = bool(path) and all(rect.contains(point) for point in path)
+        if selected:
+            hits.append(h)
+    return hits
 
 
 class Viewport(QtCore.QObject):
@@ -84,6 +106,7 @@ class Viewport(QtCore.QObject):
         self.graphics = views[0] if len(views) == 1 else self.view.graphicsView()
         self.widget = self.graphics.viewport()
         self.mode, self.plane = "Free 3D", editor.data["planes"]["XY"]
+        self.temporary = None
         self.drawing_frame = shape.frame(editor.data, self.plane)
         self.axis = self.tool = self.press = self._translation = None
         self.selection, self.constraints = [], []
@@ -136,7 +159,15 @@ class Viewport(QtCore.QObject):
 
     def set_plane(self, handle):
         frame = shape.frame(self.editor.data, handle)
+        self.temporary = None
         self.plane, self.drawing_frame = handle, frame
+        self._translation = None
+        self.clear_axis()
+        self.editor.mode_changed()
+
+    def set_temporary(self, frame):
+        self.mode = "Free 3D"
+        self.temporary = self.drawing_frame = frame
         self._translation = None
         self.clear_axis()
         self.editor.mode_changed()
@@ -177,8 +208,9 @@ class Viewport(QtCore.QObject):
         if self.tool != tool:
             if self.tool == "Polyline" and self._translation is not None:
                 self._translation = None
-                self.drawing_frame = self.scene.geo.frame(self.plane)
+                self.drawing_frame = self.temporary or self.scene.geo.frame(self.plane)
             self.tool, self.press = tool, None
+            self.labels.set_box()
             self.hints.set_tool(tool)
             self.set_preview()
             self.clear_axis()
@@ -211,7 +243,7 @@ class Viewport(QtCore.QObject):
         if lost_plane:
             self.plane = self.data["planes"]["XY"]
             self._translation = self.press = None
-        frame = self.scene.geo.frame(self.plane)
+        frame = self.temporary or self.scene.geo.frame(self.plane)
         self.drawing_frame = (self._translation or frame[0], *frame[1:])
         if lost_plane:
             # Undo may remove a plane during a multi-click drawing operation.
@@ -271,6 +303,9 @@ class Viewport(QtCore.QObject):
                 self.paths[handle] = projected
         self.anchors = {h: q for h, p in self.scene.anchors.items() if (q := project(p)) is not None}
         self._label_layout(camera_motion=not force)
+        if self.editor.transform:
+            self.editor.transform.project()
+            self.labels.update()
         if not force and self.editor.dimension is not None:
             self.editor.dimension.camera_changed()
 
@@ -294,26 +329,65 @@ class Viewport(QtCore.QObject):
             self._hover = h
             self.scene.highlight(h)
 
-    def _pick(self, pos):
+    def _pick(self, pos, *, resizing=0):
         # Prefer a real endpoint over a reference origin on a tie.
+        center = self.scene.geo.entities[resizing]["point"][0] if resizing else 0
         choices = [(_distance2(pos, pt), self.scene.geo.entities[h]["group"] != 2, h)
-                   for h, pt in self.points.items()]
+                   for h, pt in self.points.items() if h != center]
         if choices:
             distance, _, point = min(choices)
             if distance <= 9**2:
                 return point
-        if self.tool and self.tool != "Dimension":
+        snapping = resizing or self.tool in ("Point", "Line", "Polyline", "Circle")
+        if self.tool and not snapping and self.tool != "Dimension":
             return 0
         hit, best = 0, 6**2
         for h, path in self.paths.items():
+            if h == resizing:
+                continue
+            if snapping:
+                kind = self.scene.geo.entities[h]["type"]
+                if kind != slvs.SLVS_E_CIRCLE and not (
+                        kind == slvs.SLVS_E_LINE_SEGMENT and (resizing or self.tool in ("Line", "Circle"))):
+                    continue
             for a, b in zip(path, path[1:]):
-                distance = _segment_distance2(pos, a, b)
+                distance = _distance2(pos, a + (b-a) * _segment_fraction(pos, a, b))
                 if distance < best:
                     hit, best = h, distance
         return hit
 
+    def _path_point(self, pos, handle):
+        """Use screen chords for picking, then put a rim hit on the exact circle."""
+        path = self.paths[handle]
+
+        def distance(i):
+            a, b = path[i:i+2]
+            return _distance2(pos, a + (b-a)*_segment_fraction(pos, a, b))
+
+        i = 0 if len(path) == 2 else min(range(len(path)-1), key=distance)
+        t = _segment_fraction(pos, *path[i:i+2])
+        a, b = map(App.Vector, self.scene.paths[handle][i:i+2])
+        if self.eye is not None:
+            # Linear interpolation in screen space weights the nearer end more.
+            za, zb = self.forward.dot(a - self.eye), self.forward.dot(b - self.eye)
+            t = t * za / ((1 - t) * zb + t * za)
+        point = a + (b - a) * t
+        if self.scene.geo.entities[handle]["type"] == slvs.SLVS_E_CIRCLE:
+            geo = self.scene.geo
+            circle = geo.entities[handle]
+            origin = App.Vector(geo.point(circle["point"][0]))
+            radius = geo.params[geo.entities[circle["distance"]]["param"][0]]
+            radial = point - origin
+            point = origin + radial * (radius / radial.Length)
+        return tuple(point)
+
+    def _snap_position(self, pos, handle):
+        if handle in self.scene.points:
+            return self.scene.points[handle]
+        return self._path_point(pos, handle)
+
     def _bound_drawing(self):
-        return self.mode == "In Workplane" or self.tool in ("Rectangle", "Arc", "Arc3")
+        return self.mode == "In Workplane" or self.tool in ("Arc", "Arc3")
 
     def _position(self, pos, frame=None):
         x, y = round(pos.x()*self.scale), self.height - 1 - round(pos.y()*self.scale)
@@ -323,8 +397,8 @@ class Viewport(QtCore.QObject):
             frame = self.drawing_frame
             if self.axis and self.editor.points:
                 frame = self.editor.points[-1], *frame[1:]
-            elif self.tool == "Circle" and self.editor.points:
-                # A free circle may have snapped its center off the original plane.
+            elif self.tool in ("Circle", "Rectangle") and self.editor.points:
+                # The first pick may have snapped off the original plane.
                 frame = self.editor.points[0], *frame[1:]
         xyz = intersect([inverse.multVec(pt) for pt in world], frame, self.axis)
         return xyz if xyz is not None and self._in_front(xyz) else None
@@ -332,13 +406,17 @@ class Viewport(QtCore.QObject):
     def _drawing_point(self, pos, handle):
         if not handle:
             return self._position(pos), None
-        xyz = self.scene.points[handle]
+        xyz = self._snap_position(pos, handle)
         origin, u, v = map(App.Vector, self.drawing_frame)
         radius = self.tool == "Circle" and bool(self.editor.points)
         if radius:
             origin = App.Vector(self.editor.points[0])
         if self._bound_drawing() or radius:
             delta = App.Vector(xyz) - origin
+            if not radius and self.scene.geo.entities[handle]["type"] == slvs.SLVS_E_CIRCLE:
+                # An oblique projected ellipse is not a native point-on-circle.
+                if abs(delta.dot(u.cross(v))) > 1e-7:
+                    return self._position(pos), None
             xyz = tuple(origin + u * delta.dot(u) + v * delta.dot(v))
         if self.axis:
             base = App.Vector(self.editor.points[-1]) if self.editor.points else origin
@@ -348,18 +426,26 @@ class Viewport(QtCore.QObject):
 
     def _key(self, event):
         key = event.key()
-        if event.modifiers() & (_Q.ControlModifier | _Q.AltModifier | _Q.MetaModifier):
+        if key != _Q.Key_Escape and event.modifiers() & (_Q.ControlModifier | _Q.AltModifier | _Q.MetaModifier):
             return False
-        if key == _Q.Key_Escape:
+        if self.editor.transform and key in (_Q.Key_Return, _Q.Key_Enter):
+            if not event.isAutoRepeat():
+                self.editor.transform.confirm()
+        elif key == _Q.Key_Escape:
             if event.isAutoRepeat():
                 return True
             if self.press is not None:
                 self.press = None
+                self.labels.set_box()
                 self.overrides.clear()
                 self.clear_axis()
                 self.refresh()
             else:
                 self.editor.escape()
+        elif self.editor.transform:
+            return key in (_Q.Key_D, _Q.Key_G, _Q.Key_Delete, _Q.Key_Backspace, _Q.Key_X, _Q.Key_Y, _Q.Key_Z)
+        elif key == _Q.Key_G and not event.isAutoRepeat():
+            self.editor.start_transform()
         elif key == _Q.Key_D and not event.isAutoRepeat():
             self.editor.start_dimension()
         elif key == _Q.Key_M and self.editor.dimension is not None:
@@ -408,12 +494,24 @@ class Viewport(QtCore.QObject):
             self.hints.advance()
             self.clear_axis()
             return
-        if handle in self.scene.points and self.scene.geo.entities[handle]["group"] == 2:
-            entity = self.scene.geo.entities[handle]
+        if not handle:
+            self.press["box"] = True
+            self.press["add"] = ctrl
+            self.widget.setFocus()
+            self._highlight(0)
+            return
+        entity = self.scene.geo.entities.get(handle)
+        if entity and entity["group"] == 2 and (
+                handle in self.scene.points or entity["type"] == slvs.SLVS_E_LINE_SEGMENT):
             wp = entity.get("wrkpl")
             frame = self.scene.geo.frame(wp) if wp else self.drawing_frame
-            self.press["frame"] = (self.scene.points[handle], *frame[1:])
+            self.press["line"] = entity["type"] == slvs.SLVS_E_LINE_SEGMENT
+            anchor = self._snap_position(pos, handle)
+            self.press["frame"] = (anchor, *frame[1:])
             self.press["bound"] = bool(wp)
+        elif entity and entity["group"] == 2 and entity["type"] == slvs.SLVS_E_CIRCLE:
+            geo = self.scene.geo
+            self.press["circle"] = (geo.point(entity["point"][0]), *geo.axes(entity["normal"]))
         self.editor.select(handle, ctrl=ctrl)
         if handle in self.editor.selection:
             self.hints.inspect(pos, handle)
@@ -453,9 +551,24 @@ class Viewport(QtCore.QObject):
         if finish:
             self.press = None
         if not press["moved"] and _distance2(pos, press["start"]) < 16:
+            if finish and press.get("box") and not press["add"]:
+                self.editor.select(0)
             return
         press["moved"] = True
-        if "label" in press:
+        if press.get("box"):
+            if not finish:
+                self.labels.set_box(press["start"], pos)
+                return
+            self.labels.set_box()
+            hits = _box_hits(self.points, self.paths, press["start"], pos)
+            self.editor.clear_trial()
+            if not press["add"]:
+                self.editor.selection.clear()
+                self.editor.selected_constraints.clear()
+            existing = set(self.editor.selection)
+            self.editor.selection.extend(h for h in hits if h not in existing)
+            self.editor._sync_selection()
+        elif "label" in press:
             h = press["label"]
             offset = press["offset"] + pos - press["start"]
             self.overrides[h] = offset.x(), offset.y()
@@ -464,10 +577,16 @@ class Viewport(QtCore.QObject):
                 handle, operand = h if isinstance(h, tuple) else (h, None)
                 self.editor.obj.Proxy.set_label_offset(handle, self.overrides.pop(h), operand=operand)
                 self.editor.refresh()
+        elif "circle" in press:
+            self._resize_circle(press, pos, finish)
         elif "frame" in press:
             if press["bound"] and self.axis:
                 _check_axis(press["frame"], self.axis)
             xyz = self._position(pos, press["frame"])
+            if press["line"] and xyz is not None:
+                # Always measure from the original press, even after a solved preview.
+                start = self._position(press["start"], press["frame"])
+                xyz = tuple(App.Vector(xyz) - App.Vector(start)) if start is not None else None
             if xyz is None:
                 self.hints.inspect()
                 self.editor.message("No visible intersection for this drag. Rotate the view.")
@@ -475,16 +594,47 @@ class Viewport(QtCore.QObject):
                     self.refresh()
                 return
             h = press["handle"]
+            proxy = self.editor.obj.Proxy
             if finish:
-                self.editor.obj.Proxy.move_point(h, xyz)
+                move = proxy.move_line if press["line"] else proxy.move_point
+                move(h, xyz)
                 self.clear_axis()
                 self.editor.clear_trial()
                 self.editor.refresh()
             else:
-                preview = self.editor.obj.Proxy.preview_move(h, xyz)
+                preview_move = proxy.preview_move_line if press["line"] else proxy.preview_move
+                preview = preview_move(h, xyz)
                 self.editor.clear_trial()
                 self.refresh(preview)
             self.hints.inspect(pos, h)
+
+    def _resize_circle(self, press, pos, finish):
+        h = press["handle"]
+        frame = press["circle"]
+        snap = self._pick(pos, resizing=h)
+        xyz = self._snap_position(pos, snap) if snap else self._position(pos, frame)
+        if xyz is None:
+            self.hints.inspect()
+            self.editor.message("No visible intersection for this drag. Rotate the view.")
+            if finish:
+                self.refresh()
+            return
+        center, u, v = map(App.Vector, frame)
+        delta = App.Vector(xyz) - center
+        radius = math.hypot(delta.dot(u), delta.dot(v))
+        point = snap if snap in self.scene.points else 0
+        proxy = self.editor.obj.Proxy
+        if finish:
+            proxy.resize_circle(h, radius, point)
+            self.clear_axis()
+            self.editor.clear_trial()
+            self.editor.refresh()
+        else:
+            preview = proxy.preview_resize_circle(h, radius, point)
+            self.editor.clear_trial()
+            self.refresh(preview)
+            self._highlight(snap)
+        self.hints.inspect(pos, h)
 
     def eventFilter(self, watched, event):
         if self.scene is None:
@@ -500,7 +650,8 @@ class Viewport(QtCore.QObject):
                 event.accept()
                 return True
             if kind == _E.ShortcutOverride and not event.modifiers() and (
-                event.key() == _Q.Key_D or
+                event.key() in (_Q.Key_D, _Q.Key_G) or
+                (self.editor.transform and event.key() in (_Q.Key_Return, _Q.Key_Enter)) or
                 (event.key() == _Q.Key_M and self.editor.dimension is not None)
             ):
                 event.accept()
@@ -531,11 +682,28 @@ class Viewport(QtCore.QObject):
             if kind not in (_E.MouseMove, _E.MouseButtonPress, _E.MouseButtonRelease, _E.MouseButtonDblClick):
                 return False
             pos = event.position()
-            if self.press is None and workplane.cube_rect(self.widget).contains(pos.toPoint()):
+            if self.press and self.press.get("box") and event.button() == _Q.RightButton:
+                self.press = None
+                self.labels.set_box()
+                return True
+            transform = self.editor.transform
+            if self.press is None and not (transform and transform.drag) and workplane.cube_rect(self.widget).contains(pos.toPoint()):
                 self.hints.hide()
                 return False
             if event.buttons() & (_Q.MiddleButton | _Q.RightButton):
                 return False
+            if transform:
+                if kind == _E.MouseMove:
+                    transform.motion(pos, False)
+                    return transform.drag is not None
+                if event.button() != _Q.LeftButton:
+                    return False
+                if kind == _E.MouseButtonPress:
+                    self._sync_camera()
+                    transform.press(pos)
+                elif kind == _E.MouseButtonRelease:
+                    transform.motion(pos, True)
+                return True
             if kind == _E.MouseMove:
                 self._motion(pos, False)
                 return self.press is not None

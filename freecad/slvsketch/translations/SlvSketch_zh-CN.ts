@@ -1320,7 +1320,7 @@
       <translation>未知量过多</translation>
     </message>
     <message>
-      <source>UV point</source>
+      <source>UV Point</source>
       <translation>平面点 (UV)</translation>
     </message>
     <message>
@@ -1666,6 +1666,158 @@
     <message>
       <source>third point</source>
       <translation>第三点</translation>
+    </message>
+    <message>
+      <source>Edit geometry</source>
+      <translation>编辑几何</translation>
+    </message>
+    <message>
+      <source>Transform</source>
+      <translation>变换</translation>
+    </message>
+    <message>
+      <source>Transform (G)</source>
+      <translation>变换 (G)</translation>
+    </message>
+    <message>
+      <source>Properties</source>
+      <translation>属性</translation>
+    </message>
+    <message>
+      <source>Edit coordinate expression</source>
+      <translation>编辑坐标表达式</translation>
+    </message>
+    <message>
+      <source>Cannot bind the coordinate expression.</source>
+      <translation>无法绑定坐标表达式。</translation>
+    </message>
+    <message>
+      <source>Cannot open the expression editor.</source>
+      <translation>无法打开表达式编辑器。</translation>
+    </message>
+    <message>
+      <source>Move (mm)</source>
+      <translation>平移 (mm)</translation>
+    </message>
+    <message>
+      <source>Rotate (°)</source>
+      <translation>旋转 (°)</translation>
+    </message>
+    <message>
+      <source>Keep workplane points on their plane.</source>
+      <translation>工作平面上的点必须保持在该平面内。</translation>
+    </message>
+    <message>
+      <source>Select editable points or curves.</source>
+      <translation>请选择可编辑的点或曲线。</translation>
+    </message>
+    <message>
+      <source>Drag an arrow or arc. Enter accepts. Esc cancels.</source>
+      <translation>拖动箭头或圆弧。按 Enter 确认，按 Esc 取消。</translation>
+    </message>
+    <message>
+      <source>Resize circle</source>
+      <translation>调整圆半径</translation>
+    </message>
+    <message>
+      <source>Select an editable circle.</source>
+      <translation>请选择可编辑的圆。</translation>
+    </message>
+    <message>
+      <source>Edit the driving radius or diameter constraint.</source>
+      <translation>请编辑控制半径或直径的尺寸约束。</translation>
+    </message>
+    <message>
+      <source>Choose XY, XZ, YZ or a normal vector.</source>
+      <translation>请选择 XY、XZ、YZ 或指定法向量。</translation>
+    </message>
+    <message>
+      <source>Select one origin point or three plane points.</source>
+      <translation>请选择一个原点或用于定义平面的三个点。</translation>
+    </message>
+    <message>
+      <source>Workplane supports did not stabilize. Check dependent constraints.</source>
+      <translation>工作平面的支撑点未稳定，请检查相关约束。</translation>
+    </message>
+    <message>
+      <source>Define workplane</source>
+      <translation>定义工作平面</translation>
+    </message>
+    <message>
+      <source>Select an editable workplane.</source>
+      <translation>请选择可编辑的工作平面。</translation>
+    </message>
+    <message>
+      <source>Select earlier points for the workplane.</source>
+      <translation>请选择先于工作平面创建的点。</translation>
+    </message>
+    <message>
+      <source>Enter a FreeCAD expression after =.</source>
+      <translation>请在等号后输入 FreeCAD 表达式。</translation>
+    </message>
+    <message>
+      <source>Choose a saved workplane for this tool.</source>
+      <translation>请为此工具选择已保存的工作平面。</translation>
+    </message>
+    <message>
+      <source>Temporary...</source>
+      <translation>临时平面…</translation>
+    </message>
+    <message>
+      <source>New Plane...</source>
+      <translation>新建工作平面…</translation>
+    </message>
+    <message>
+      <source>Double-click to edit the temporary plane.</source>
+      <translation>双击编辑临时绘图平面。</translation>
+    </message>
+    <message>
+      <source>Normal vector</source>
+      <translation>法向量</translation>
+    </message>
+    <message>
+      <source>Custom</source>
+      <translation>自定义</translation>
+    </message>
+    <message>
+      <source>Enter a nonzero normal vector.</source>
+      <translation>请输入非零法向量。</translation>
+    </message>
+    <message>
+      <source>Temporary plane</source>
+      <translation>临时绘图平面</translation>
+    </message>
+    <message>
+      <source>Three points</source>
+      <translation>三点定平面</translation>
+    </message>
+    <message>
+      <source>Keep orientation</source>
+      <translation>保持方向</translation>
+    </message>
+    <message>
+      <source>Offset</source>
+      <translation>偏移量</translation>
+    </message>
+    <message>
+      <source>Rename workplane</source>
+      <translation>重命名工作平面</translation>
+    </message>
+    <message>
+      <source>Enter mm or a FreeCAD expression, e.g. =VarSet.Height</source>
+      <translation>输入毫米数值或 FreeCAD 表达式，例如 =VarSet.Height</translation>
+    </message>
+    <message>
+      <source>Move line</source>
+      <translation>移动线段</translation>
+    </message>
+    <message>
+      <source>Snap point to line</source>
+      <translation>将点吸附到线段</translation>
+    </message>
+    <message>
+      <source>Select an editable line.</source>
+      <translation>请选择可编辑的线段。</translation>
     </message>
   </context>
   <context>
@@ -2278,6 +2430,20 @@
     <message>
       <source>Arc by center and ends</source>
       <translation>圆弧（圆心和两端点）</translation>
+    </message>
+  </context>
+  <context>
+    <name>SlvSketch_Transform</name>
+    <message>
+      <source>Transform</source>
+      <translation>变换</translation>
+    </message>
+  </context>
+  <context>
+    <name>SlvSketch_Workplane</name>
+    <message>
+      <source>Workplane</source>
+      <translation>工作平面</translation>
     </message>
   </context>
 </TS>

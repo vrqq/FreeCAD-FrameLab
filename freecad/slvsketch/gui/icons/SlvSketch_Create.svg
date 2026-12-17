@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Create sketch · slvs</title>
+  <!-- Sketch motif adapted from FreeCAD Sketcher_Sketch, wmayer and Alexander Gryson, LGPL-2.0-or-later. -->
+  <g fill="none" stroke-linejoin="round">
+    <path d="M9 16H39V40H9Z M56 17a14 14 0 1 1-28 0 14 14 0 1 1 28 0" stroke="#a40000" stroke-width="6"/>
+    <path d="M9 16H39V40H9Z M56 17a14 14 0 1 1-28 0 14 14 0 1 1 28 0" stroke="#ff5555" stroke-width="2"/>
+  </g>
+  <rect x="1" y="35" width="62" height="28" rx="5" fill="#163d68" stroke="#8fcaff" stroke-width="2"/>
+  <!-- Outlined lowercase slvs stays readable without an installed font. -->
+  <g fill="none" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M17 45H10Q5 45 7 49Q8 50 13 51Q19 52 17 56Q16 57 13 57H7"/>
+    <path d="M24 41V57 M31 45L36 57L41 45"/>
+    <path d="M57 45H50Q45 45 47 49Q48 50 53 51Q59 52 57 56Q56 57 53 57H47"/>
+  </g>
+</svg>

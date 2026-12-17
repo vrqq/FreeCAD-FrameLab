@@ -237,14 +237,14 @@ def changed(obj, data):
 
 def refresh(obj, data):
     """Re-read links in creation order, preserving every native handle."""
-    if not any(item.get("link") or item.get("support") for item in data["items"]):
+    if not any(item.get("link") or item.get("support") or item.get("plane_inputs") for item in data["items"]):
         return
     # Regenerate only fixed source values. Use the same conversion as add(),
     # never match a moved point against another point by position.
     existing = {e["h"]: e for e in data["entities"]}
     params = {p["h"]: p for p in data["params"]}
     for item in data["items"]:
-        if item.get("support"):
+        if item.get("support") or item.get("plane_inputs"):
             records.refresh_workplanes(data, item)
         if not item.get("link"):
             continue

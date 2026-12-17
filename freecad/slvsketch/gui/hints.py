@@ -395,11 +395,14 @@ class DrawingHints(QtWidgets.QWidget):
         wp = self.vp.plane
         a, b = proxy.endpoints(line)
         locks = self._input()
-        _position(proxy, wp, a, self.start_locks)
-        _position(proxy, wp, b, locks)
+        if not self.vp.temporary:
+            _position(proxy, wp, a, self.start_locks)
+            _position(proxy, wp, b, locks)
         if "Length" in locks:
             proxy.add_constraint(s.SLVS_C_PT_PT_DISTANCE, ptA=a, ptB=b,
                                  wrkpl=wp if self.vp.mode == "In Workplane" else 0, valA=locks["Length"])
+        if self.vp.temporary:
+            return  # Temporary frame components are initial values only.
         if "Angle" in locks:
             value = math.remainder(locks["Angle"], 360.)
             if abs(math.sin(math.radians(value))) < _PRECISION:
@@ -433,18 +436,24 @@ class DrawingHints(QtWidgets.QWidget):
         wp = self.vp.plane
         locks = self._input()
         if self.tool == "Point":
-            _position(proxy, wp, result, locks)
+            if not self.vp.temporary:
+                _position(proxy, wp, result, locks)
         elif self.tool == "Rectangle":
             start = proxy.endpoints(result[0])[0]
-            _position(proxy, wp, start, self.start_locks)
+            if not self.vp.temporary:
+                _position(proxy, wp, start, self.start_locks)
             for key, mode, edge in zip(_SPANS, ("x", "y"), result):
                 if key in locks:
                     a, b = proxy.endpoints(edge)
+                    if self.vp.mode == "Free 3D":
+                        proxy.add_constraint(s.SLVS_C_PT_PT_DISTANCE, ptA=a, ptB=b, valA=abs(locks[key]))
+                        continue
                     candidate = dimensions.choose(proxy.data(), [a, b], mode, plane=wp)
                     dimensions.commit(proxy, candidate, abs(locks[key]))
         elif self.tool in ("Arc", "Circle"):
             center = proxy.entity(result)["point"][0]
-            _position(proxy, wp, center, self.start_locks)
+            if not self.vp.temporary:
+                _position(proxy, wp, center, self.start_locks)
             radius = locks.get("Radius", self.radius_lock)
             if "Diameter" in locks or radius is not None:
                 value = locks["Diameter"] if "Diameter" in locks else 2*radius
@@ -600,7 +609,7 @@ class DrawingHints(QtWidgets.QWidget):
                 label = tr(name)
                 if name in _POSITION:
                     plane = next((tag for tag, h in self.vp.data["planes"].items() if self.vp.plane == h), "UV")
-                    label = plane[i]
+                    label = "UV"[i] if self.vp.temporary else plane[i]
                 self._box(painter, label + "  " + text, center, occupied, active, name in self.locks)
             if self.error:
                 self._box(painter, self.error, anchor, occupied, error=True)

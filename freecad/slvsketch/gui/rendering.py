@@ -13,6 +13,7 @@ from .. import constraints, preferences, shape, slvs as s
 from ..i18n import tr
 from . import curves, tool_icon
 from .constraints import commands
+from .workplane import plane_names
 
 _POINT = (s.SLVS_E_POINT_IN_3D, s.SLVS_E_POINT_IN_2D)
 _ICONS = {kind: icon for kind, _, _, icon in commands()}
@@ -406,9 +407,13 @@ def _paint_tag(painter, rect, text, color, guide):
         icon = QtCore.QRectF(rect.right()-21, rect.center().y()-9, 18, 18)
         guide[1].paint(painter, icon.toRect())
     elif guide[0] == "coincident":
+        # Draw ⦿ independently of the platform's mathematical font coverage.
+        painter.setPen(QtGui.QPen(color, 1.8))
+        painter.setBrush(QtCore.Qt.NoBrush)
+        painter.drawEllipse(rect.center(), 7., 7.)
         painter.setPen(QtCore.Qt.NoPen)
         painter.setBrush(color)
-        painter.drawEllipse(rect.center(), 4., 4.)
+        painter.drawEllipse(rect.center(), 3.5, 3.5)
     else:
         painter.drawText(rect, QtCore.Qt.AlignCenter, text)
 
@@ -515,6 +520,8 @@ class Annotations(QtWidgets.QWidget):
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_NoSystemBackground)
         self.setGeometry(parent.rect())
         self.labels = {}
+        self.dragger = None
+        self.box = None
         self.icons = {}
         self.axes = {}
         self.preview = []
@@ -544,6 +551,8 @@ class Annotations(QtWidgets.QWidget):
         kind = c["type"]
         a, b = c.get("entityA", 0), c.get("entityB", 0)
         pa, pb = (self._point(c.get(key)) for key in ("ptA", "ptB"))
+        if kind in (s.SLVS_C_PT_ON_LINE, s.SLVS_C_PT_ON_CIRCLE):
+            return pa, ("simple",)
         first, second = self._path(a, helpers), self._path(b, helpers)
         if kind == s.SLVS_C_DIAMETER and first:
             center = self._point(self.geo.entities[a]["point"][0])
@@ -646,7 +655,7 @@ class Annotations(QtWidgets.QWidget):
         return rect, text, ink, center, guide
 
     def layout_labels(self, data, points, paths, selected, failed, overrides, project=None):
-        self.planes = {h: name for name, h in data["planes"].items()}
+        self.planes = plane_names(data)
         self.geo, self.project = shape.index(data), project
         self.points, self.paths = points, paths
         self.labels = {}
@@ -715,6 +724,10 @@ class Annotations(QtWidgets.QWidget):
         key = self.hit_key(pos)
         return key[0] if isinstance(key, tuple) else key
 
+    def set_box(self, start=None, end=None):
+        self.box = (start, end) if start is not None else None
+        self.update()
+
     def paintEvent(self, event):
         painter = QtGui.QPainter(self)
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
@@ -734,5 +747,16 @@ class Annotations(QtWidgets.QWidget):
                 painter.setPen(QtGui.QPen(ink, 1))
                 _paint_leader(painter, rect.center(), center, guide)
                 _paint_tag(painter, rect, text, ink, guide)
+            if self.dragger:
+                self.dragger.paint(painter)
+            if self.box:
+                start, end = self.box
+                crossing = start.x() > end.x()
+                color = QtGui.QColor("#00ff00" if crossing else "#0066ff")
+                pen = QtGui.QPen(color, 1, QtCore.Qt.DashLine if crossing else QtCore.Qt.SolidLine)
+                painter.setPen(pen)
+                color.setAlpha(35)
+                painter.setBrush(color)
+                painter.drawRect(QtCore.QRectF(start, end).normalized())
         finally:
             painter.end()

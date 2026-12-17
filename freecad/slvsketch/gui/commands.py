@@ -20,15 +20,61 @@ _TOOLS = {
     "Cubic": ("Cubic Bézier", "CreateBSpline"),
 }
 SKETCH = ["SlvSketch_Create", "SlvSketch_Edit", "SlvSketch_Close",
-          "SlvSketch_External", "SlvSketch_Project", "SlvSketch_Align"]
+          "SlvSketch_External", "SlvSketch_Project", "SlvSketch_Workplane", "SlvSketch_Align"]
 _EDIT_TOOLS = [
-    "SlvSketch_Intersection", "SlvSketch_Split", "SlvSketch_Construction", "SlvSketch_Delete",
+    "SlvSketch_Intersection", "SlvSketch_Split", "SlvSketch_Transform",
+    "SlvSketch_Construction", "SlvSketch_Delete",
 ]
 CURVE_GROUPS = {"SlvSketch_Comp" + tool: ("SlvSketch_" + tool, "SlvSketch_" + tool + "3")
                 for tool in ("Circle", "Arc")}
 DRAW = ["SlvSketch_" + name for name in _TOOLS] + _EDIT_TOOLS
 DRAW_TOOLBAR = ["SlvSketch_Point", "SlvSketch_Line", "SlvSketch_Polyline", "SlvSketch_Rectangle",
                 *CURVE_GROUPS, "SlvSketch_Cubic", *_EDIT_TOOLS]
+
+
+def _with_plane(icon, plane):
+    from PySide6 import QtCore, QtGui
+    result = QtGui.QIcon()
+    for size in (16, 24, 32, 48, 64, 96, 128):
+        pixmap = QtGui.QPixmap(size, size)
+        pixmap.fill(QtCore.Qt.transparent)
+        painter = QtGui.QPainter(pixmap)
+        try:
+            icon.paint(painter, 0, 0, size, size)
+            width = round(size * .5)
+            # Keep the transparent plane legible over a circle rim or dark theme.
+            painter.setRenderHint(QtGui.QPainter.Antialiasing)
+            painter.setPen(QtCore.Qt.NoPen)
+            painter.setBrush(QtGui.QColor(250, 250, 250, 225))
+            painter.drawRoundedRect(QtCore.QRectF(size-width*.86, size-width, width*.78, width),
+                                    width*.15, width*.15)
+            plane.paint(painter, size-width, size-width, width, width)
+        finally:
+            painter.end()
+        result.addPixmap(pixmap)
+    return result
+
+
+def workplane_icons(enabled):
+    """Badge the drawing actions, including the dropdown's primary action."""
+    from PySide6 import QtGui
+    window = Gui.getMainWindow()
+    plane = Gui.getIcon("Std_Plane") if enabled else None
+    for name in [*("SlvSketch_" + tool for tool in _TOOLS), *CURVE_GROUPS]:
+        command = Gui.Command.get(name)
+        if not command:
+            continue
+        actions = list(command.getAction())
+        if name in CURVE_GROUPS:
+            actions.extend(window.findChildren(QtGui.QAction, name))
+        for action in actions:
+            base = action.property("SlvSketchBaseIcon")
+            if enabled and base is None and not action.icon().isNull():
+                action.setProperty("SlvSketchBaseIcon", action.icon())
+                action.setIcon(_with_plane(action.icon(), plane))
+            elif not enabled and base is not None:
+                action.setIcon(base)
+                action.setProperty("SlvSketchBaseIcon", None)
 
 
 def _selected():
@@ -76,7 +122,7 @@ class Command:
     def IsActive(self):
         edit = active()
         if self.editing:
-            return edit is not None and edit.doc == App.ActiveDocument
+            return edit is not None and edit.doc == App.ActiveDocument and not edit.transform
         return (edit is None and not Gui.Control.activeDialog()
                 and (not self.requires_selection or _selected() is not None))
 
@@ -108,7 +154,7 @@ class CurveGroup:
         return CURVE_GROUPS[self.name]
 
     def IsActive(self):
-        return active() is not None and active().doc == App.ActiveDocument
+        return active() is not None and active().doc == App.ActiveDocument and not active().transform
 
 
 class DimensionGroup:
@@ -120,7 +166,7 @@ class DimensionGroup:
         return constraints.DIMENSION_COMMANDS
 
     def IsActive(self):
-        return active() is not None and active().doc == App.ActiveDocument
+        return active() is not None and active().doc == App.ActiveDocument and not active().transform
 
 
 class HorizontalVerticalGroup:
@@ -133,7 +179,7 @@ class HorizontalVerticalGroup:
         return constraints.HORVER_COMMANDS
 
     def IsActive(self):
-        return active() is not None and active().doc == App.ActiveDocument
+        return active() is not None and active().doc == App.ActiveDocument and not active().transform
 
 
 def configure_group(name):
@@ -167,7 +213,7 @@ def register():
     def add(name, *args, **kwargs):
         Gui.addCommand("SlvSketch_" + name, Command(*args, **kwargs))
 
-    add("Create", "Create SlvSketch", "Sketcher_NewSketch", _create, editing=False)
+    add("Create", "Create SlvSketch", "SlvSketch_Create", _create, editing=False)
     add("Edit", "Edit SlvSketch", "Sketcher_EditSketch", _edit,
         editing=False, requires_selection=True)
     add("Close", "Close SlvSketch", "Sketcher_LeaveSketch", lambda: active().finish())
@@ -177,6 +223,7 @@ def register():
         lambda: active().external(True))
     add("Align", "Align view to drawing plane", "Sketcher_ViewSketch",
         lambda: active().viewport.align_view())
+    add("Workplane", "Workplane", "Sketcher_MapSketch", lambda: active().panel.new_plane())
     for tool, (name, icon) in _TOOLS.items():
         add(tool, name, "Sketcher_" + icon, lambda t=tool: active().start_tool(t))
     for name in CURVE_GROUPS:
@@ -185,6 +232,7 @@ def register():
         lambda: active().intersection())
     add("Split", "Split a line at a selected point", "Sketcher_Split",
         lambda: active().split())
+    add("Transform", "Transform", "Std_TransformManip", lambda: active().start_transform(), shortcut="G")
     add("Construction", "Toggle construction geometry", "Sketcher_ToggleConstruction",
         lambda: active().toggle_construction())
     add("Delete", "Delete selected geometry or constraints", "edit-delete",

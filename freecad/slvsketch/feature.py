@@ -85,6 +85,21 @@ def _seed_keys(data, relevant):
 
 
 def _solve(data, dragged=(), diagnose=True):
+    linked = any(item.get("plane_inputs", {}).get("points") for item in data["items"])
+    if linked:
+        # A drag changes its source points before the solver is called. A
+        # constraint can also move a source while solving. Re-evaluate once
+        # in that case and reject feedback through the supported geometry.
+        records.refresh_workplanes(data)
+    result = _solve_once(data, dragged, diagnose)
+    if linked and records.refresh_workplanes(data):
+        result = _solve_once(data, dragged, diagnose)
+        if records.refresh_workplanes(data):
+            raise ValueError(tr("Workplane supports did not stabilize. Check dependent constraints."))
+    return result
+
+
+def _solve_once(data, dragged, diagnose):
     # libslvs generates auxiliary parameters (notably PT_ON_LINE's valP)
     # afresh on each call. Starting from the last *output* can therefore move
     # underconstrained geometry on each recompute. Replay the last input for
@@ -233,6 +248,10 @@ class Sketch:
 
     def _inputs(self, data):
         attachment.position(self._obj)
+        for item in data["items"]:
+            spec = item.get("plane_inputs")
+            if spec:
+                spec["position"] = [getattr(self._obj, name).Value for name in spec["properties"]]
         external.refresh(self._obj, data)
         for c in data["constraints"]:
             name = data["dimensions"].get(str(c["h"]))
@@ -347,6 +366,12 @@ class Sketch:
     def add_line(self, start, end, **options):
         return self._add(records.add_line, start, end, **options)
 
+    def snap_to_line(self, point, line, *, wrkpl=0):
+        with self.batch("Snap point to line"):
+            h, preferred = self._add(records.snap_to_line, point, line, wrkpl=wrkpl)
+            self._dragged = (*self._dragged, *preferred)
+            return h
+
     def add_polyline(self, points, **options):
         return self._add(records.add_polyline, points, **options)
 
@@ -370,6 +395,66 @@ class Sketch:
 
     def add_workplane(self, origin, u, v=None, **options):
         return self._add(records.add_workplane, origin, u, v, **options)
+
+    def rename_principal_plane(self, handle, name):
+        """Change only the sketch-local display name, never the solver axes."""
+        with self.batch("Rename workplane"):
+            key = next((k for k, h in self._draft["planes"].items() if h == handle), None)
+            if key is None:
+                raise ValueError(tr("Select an editable workplane."))
+            aliases = self._draft.setdefault("principal_names", {})
+            if name.strip() and name.strip() != key:
+                aliases[key] = name.strip()
+            else:
+                aliases.pop(key, None)
+            if not aliases:
+                self._draft.pop("principal_names")
+
+    def define_workplane(self, position, orientation="XY", *, points=(), handle=None, name=None):
+        """Create or edit a plane. XYZ are mm or '=expression', relative to a linked point."""
+        obj = self._obj
+        with self.batch("Define workplane"):
+            data = self._draft
+            if handle is None:
+                base, u, v = records.drawing_frame(data, (0, 0, 0), orientation, points)
+                handle = self.add_workplane(base, u, v)
+            item = _lookup(data, "items", handle)
+            entity = _lookup(data, "entities", handle)
+            if entity["type"] != slvs.SLVS_E_WORKPLANE or item["external"]:
+                raise ValueError(tr("Select an editable workplane."))
+            if name is not None:
+                if name.strip():
+                    item["plane_name"] = name.strip()
+                else:
+                    item.pop("plane_name", None)
+            old = item.get("plane_inputs")
+            if old:
+                points = old["points"]
+            elif any(p >= handle or p in item["owned"] for p in points):
+                raise ValueError(tr("Select earlier points for the workplane."))
+            names = [f"Plane{handle}{axis}" for axis in "XYZ"]
+            expressions = dict(obj.ExpressionEngine)
+            for name, value in zip(names, position, strict=True):
+                if not old:
+                    if hasattr(obj, name):
+                        raise ValueError(tr("Invalid or occupied property name {0!r}", name))
+                    obj.addProperty("App::PropertyDistance", name, f"Workplane E{handle}")
+                if isinstance(value, str) and value.startswith("="):
+                    expression = value[1:].strip()
+                    if not expression:
+                        raise ValueError(tr("Enter a FreeCAD expression after =."))
+                    if expressions.get(name) != expression:
+                        obj.setExpression(name, expression)
+                else:
+                    if name in expressions:
+                        obj.setExpression(name, None)
+                    setattr(obj, name, float(value))
+            if orientation != "Existing":
+                item.pop("support", None)
+            item["plane_inputs"] = dict(properties=names, points=list(points), orientation=orientation,
+                                        position=[getattr(obj, name).Value for name in names])
+            records.refresh_workplanes(data, item)
+            return handle
 
     def add_constraint(self, kind, **fields):
         return self._add(records.add_constraint, kind, **fields)
@@ -433,9 +518,40 @@ class Sketch:
         _solve(data, dragged, diagnose=False)
         return data
 
+    def preview_geometry(self, points, **options):
+        data = self.data()
+        dragged = records.edit_geometry(data, points, **options)
+        _solve(data, dragged, diagnose=False)
+        return data
+
+    def edit_geometry(self, points, **options):
+        with self.batch("Edit geometry"):
+            self._dragged = records.edit_geometry(self._draft, points, **options)
+
     def move_point(self, h, xyz):
         with self.batch("Move point"):
             self._dragged = records.move_point(self._draft, h, xyz)
+
+    def preview_resize_circle(self, h, radius, point=0):
+        data = self.data()
+        self._reserve(data)
+        dragged = records.resize_circle(data, h, radius, point)
+        _solve(data, dragged, diagnose=False)
+        return data
+
+    def resize_circle(self, h, radius, point=0):
+        with self.batch("Resize circle"):
+            self._dragged = self._add(records.resize_circle, h, radius, point)
+
+    def preview_move_line(self, h, delta):
+        data = self.data()
+        dragged = records.move_line(data, h, delta)
+        _solve(data, dragged, diagnose=False)
+        return data
+
+    def move_line(self, h, delta):
+        with self.batch("Move line"):
+            self._dragged = records.move_line(self._draft, h, delta)
 
     def expose_dimension(self, h, name=None):
         """Bind a driving constraint to a native expression-capable property."""
@@ -505,6 +621,8 @@ class Sketch:
             data = self._draft
             self._reserve_handles()
             targets = _handles(handles)
+            plane_props = {item["h"]: item["plane_inputs"]["properties"] for item in data["items"]
+                           if "plane_inputs" in item}
             for item in data["items"]:
                 if item.get("link") and set(targets).intersection(item["owned"]):
                     external.remove(self._obj, data, item["h"])
@@ -514,9 +632,10 @@ class Sketch:
                     self.remove_measurement(h)
                 else:
                     ids.append(h)
-            omitted, helpers = dimensions.prune(data, targets, ids)
-            removed = records.delete(data, targets, constraints=omitted)
-            removed.extend(sorted(helpers))
+            removed = records.delete(data, targets, constraints=ids)
+            for h in removed:
+                for name in plane_props.get(h, ()):
+                    self._obj.removeProperty(name)
             live = {str(c["h"]) for c in data["constraints"]}
             for key in set(data.get("dimension_modes", {})) - live:
                 del data["dimension_modes"][key]

@@ -62,7 +62,9 @@ def add(editor, args, options):
             rim = editor._snaps[2:]
     elif tool == "Circle":
         result = proxy.add_circle(args[0], math.dist(*points), u=tuple(u), v=tuple(v), **options)
-        rim = editor._snaps[1:]
+        # A curve hit sets the radius at the picked location. Only an actual
+        # point can be the operand of the native point-on-circle relation.
+        rim = [args[1]] if isinstance(args[1], int) else []
     else:
         sweep = signed_sweep(*points, frame, hints.sweep)
         if abs(sweep) < 1e-7 or abs(sweep) >= 360.-1e-7:

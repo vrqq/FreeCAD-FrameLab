@@ -12,6 +12,10 @@ def tool_icon(name):
     """Resolve built-in tool artwork even when SlvSketch is the startup workbench."""
     from PySide6.QtCore import QFile
 
+    if name == "Std_TransformManip":
+        # Core commands can resolve a theme icon without an icons: SVG file.
+        import FreeCADGui as Gui
+        return Gui.Command.get(name).getInfo()["pixmap"]
     path = f"icons:{name}.svg"
     if name.startswith("SlvSketch_") and not QFile.exists(path):
         # The task panel and scripts can request icons before workbench startup.
