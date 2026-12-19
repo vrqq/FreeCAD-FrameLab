@@ -313,15 +313,9 @@ class Viewport(QtCore.QObject):
         return self.eye is None or self.forward.dot(App.Vector(point) - self.eye) > 1e-7
 
     def _label_layout(self, camera_motion=False):
-        offsets = self.overrides
-        if camera_motion:
-            # Preserve the resolved label rows during navigation. Re-running
-            # collision placement on each frame makes neighboring tags jump.
-            offsets = {key: (rect.center() - center).toTuple()
-                       for key, (rect, _, _, center, _) in self.labels.labels.items()}
-            offsets.update(self.overrides)
         self.labels.layout_labels(self.data, self.points | self.anchors, self.paths, self.constraints,
-                                  self.failed, offsets, project=self.project)
+                                  self.failed, self.overrides, project=self.project,
+                                  camera_motion=camera_motion)
         self.scene.tags.sync(self.labels.labels, *self._label_view, self.labels.font())
 
     def _highlight(self, h):

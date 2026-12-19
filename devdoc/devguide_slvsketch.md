@@ -372,6 +372,12 @@ The **Horizontal/Vertical Constraint** group defaults to automatic alignment and
 
 Use `constraints.coincident(data, handles, wrkpl)` and `constraints.horizontal_vertical(data, handles, plane, kind=None)` for headless selection resolution. Each returns native type/field pairs. Raw `constraints.prepare` retains the operand requirements of the requested libslvs type.
 
+### Constraint display
+
+Use the **Constraint display** dropdown on the constraints toolbar. It starts in **Always Dynamic** and keeps the last choice for this FreeCAD session. **Coincident**, **Perpendicular** and **Parallel** each keep one type visible while the others adapt. Pick that type again to return to **Always Dynamic**. **Always Show All** restores all labels.
+
+Dynamic layout measures geometry in screen pixels. It prioritizes selected and failed constraints, then the chosen type, dimensions and other geometric constraints. **Coincident** has the lowest automatic priority. Its markers need extra clearance and appear only when higher-priority labels on the same geometry fit. Different thresholds for revealing and hiding a label reduce flicker while zooming. Hidden labels have no viewport hit area. The Tasks tree always lists every constraint. Select one there to reveal its labels. Display changes leave the sketch, saved offsets and undo history untouched.
+
 ### GUI lifecycle
 
 FreeCAD can clear a task dialog while the view remains in edit mode. Keep projection and construction state in the editor. Recreate a missing panel only for the same active edit and without displacing another task dialog. Restore selection and hints from the editor.

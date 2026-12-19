@@ -26,25 +26,30 @@ class SlvSketchWorkbench(Gui.Workbench):
         return tr("Draw and constrain spatial sketches with SolveSpace")
 
     def Initialize(self):
-        from .gui import commands, constraints
+        from .gui import commands, constraint_view
 
         constraint_commands = commands.register()
+        constraint_view.register()
         self.appendToolbar("SlvSketch", commands.SKETCH)
         self.appendToolbar("SlvSketch drawing", commands.DRAW_TOOLBAR)
         self.appendToolbar("SlvSketch constraints", self.constraint_toolbar())
         self.appendMenu("SlvSketch", commands.SKETCH)
         self.appendMenu(["SlvSketch", "Draw"], commands.DRAW)
         self.appendMenu(["SlvSketch", "Constrain"], constraint_commands)
+        self.appendMenu(["SlvSketch", "Constraint display"], list(constraint_view.COMMANDS))
 
     @staticmethod
     def constraint_toolbar():
-        from .gui import constraints
-        return ["SlvSketch_CompDimensionTools", "Separator", *constraints.TOOLBAR]
+        from .gui import constraints, constraint_view
+        return ["SlvSketch_CompDimensionTools", "Separator", *constraints.TOOLBAR,
+                "Separator", constraint_view.GROUP]
 
     def Activated(self):
+        from .gui import constraint_view
         from .gui.commands import configure_group
         configure_group("SlvSketch_CompDimensionTools")
         configure_group("SlvSketch_CompHorVer")
+        constraint_view.sync_actions()
 
     def ContextMenu(self, recipient):
         from .gui import commands

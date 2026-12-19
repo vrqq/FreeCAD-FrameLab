@@ -11,7 +11,7 @@ from pivy import coin
 
 from .. import constraints, preferences, shape, slvs as s
 from ..i18n import tr
-from . import curves, tool_icon
+from . import constraint_view, curves, label_layout, tool_icon
 from .constraints import commands
 from .workplane import plane_names
 
@@ -598,12 +598,6 @@ class Annotations(QtWidgets.QWidget):
             return sum(anchors, QtCore.QPointF()) / len(anchors), ("simple",)
         return None, None
 
-    def _place(self, rect, center, offset, avoid):
-        rect.moveCenter(center + QtCore.QPointF(*offset))
-        if avoid:
-            while any(rect.intersects(old[0]) for old in self.labels.values()):
-                rect.translate(0, -rect.height() - 2)
-
     def _badge_anchor(self, handle):
         path = self.paths.get(handle)
         if not path:
@@ -633,7 +627,7 @@ class Annotations(QtWidgets.QWidget):
             key = h, operand
             offset = overrides.get(key, saved.get(str(operand)))
             rect = QtCore.QRectF(0, 0, metrics.horizontalAdvance(text) + 32, max(22, metrics.height()+4))
-            self._place(rect, center, offset or default, offset is None)
+            rect.moveCenter(center + QtCore.QPointF(*(offset or default)))
             self.labels[key] = rect, text, ink, center, ("badge", self.icons[kind])
 
     def _label(self, c, mode, ink, offset=None, *, pos=None, helpers=(), frame=None):
@@ -651,13 +645,15 @@ class Annotations(QtWidgets.QWidget):
         if pos is not None:
             rect.moveCenter(pos)
         else:
-            self._place(rect, center, offset or (15, -20), offset is None)
+            rect.moveCenter(center + QtCore.QPointF(*(offset or (15, -20))))
         return rect, text, ink, center, guide
 
-    def layout_labels(self, data, points, paths, selected, failed, overrides, project=None):
+    def layout_labels(self, data, points, paths, selected, failed, overrides, project=None,
+                      camera_motion=False):
         self.planes = plane_names(data)
         self.geo, self.project = shape.index(data), project
         self.points, self.paths = points, paths
+        previous = self.labels
         self.labels = {}
         self.palette_colors = {name: QtGui.QColor.fromRgbF(*_color(name))
                                for name in ("failed", "selected", "dimension", "symbol", "reference")}
@@ -686,6 +682,8 @@ class Annotations(QtWidgets.QWidget):
             label = self._label(c, measurement.get("mode"), ink, offset)
             if label:
                 self.labels[name] = label
+        self.labels = label_layout.arrange(self.labels, data, points, paths, selected, failed, overrides,
+                                          previous, constraint_view.mode, camera_motion)
         self.update()
 
     def clear_dimension(self):

@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1020" height="514" viewBox="0 0 1020 514">
+  <title>SlvSketch cuboid edge and corner map</title>
+  <desc>Two rectangular rings and four corner posts. E80 connects B prime to B. Four perpendicular constraints make it normal to both rings. E56 perpendicular to E68 prevents twist.</desc>
+  <rect width="1020" height="514" rx="12" fill="#f7fafc"/>
+  <g font-family="Helvetica, Arial, sans-serif" fill="#182f46">
+    <text x="36" y="44" font-size="25" font-weight="bold">Cuboid edge map</text>
+    <text x="36" y="69" font-size="15" fill="#475f75">Free 3D  ·  12 edges  ·  8 corners  ·  schematic</text>
+    <g stroke-width="4" fill="none" stroke-linejoin="round">
+      <path d="M80 326H470L620 440 M470 326V114" stroke="#7991a6" stroke-dasharray="8 7"/>
+      <path d="M80 114H470L620 228H230Z" fill="#e5f1fd" fill-opacity=".55" stroke="#1e64a4"/>
+      <path d="M80 114V326L230 440H620 M230 440V228" stroke="#1e64a4"/>
+      <path d="M620 440V228" stroke="#bd4b12" stroke-width="7"/>
+      <path d="M596 440V416H620 M596 228V252H620" stroke="#bd4b12" stroke-width="2.5"/>
+    </g>
+    <g fill="#fff" stroke="#182f46" stroke-width="3">
+      <circle cx="80" cy="114" r="6"/><circle cx="470" cy="114" r="6"/>
+      <circle cx="230" cy="228" r="6"/><circle cx="620" cy="228" r="6"/>
+      <circle cx="80" cy="326" r="6"/><circle cx="470" cy="326" r="6"/>
+      <circle cx="230" cy="440" r="6"/><circle cx="620" cy="440" r="6"/>
+    </g>
+    <g font-size="20" font-weight="bold">
+      <text x="45" y="120">D′</text><text x="482" y="108">C′</text>
+      <text x="205" y="251">A′</text><text x="635" y="231">B′</text>
+      <text x="48" y="333">D</text><text x="482" y="320">C</text>
+      <text x="212" y="470">A</text><text x="629" y="461">B</text>
+    </g>
+    <g font-size="17" text-anchor="middle" font-weight="bold" fill="#1e64a4">
+      <text x="275" y="103">E71</text><text x="425" y="215">E65</text>
+      <text x="130" y="190">E74</text><text x="570" y="165">E68</text>
+      <text x="425" y="468">E56</text><text x="130" y="402">E59</text>
+      <text x="52" y="226">E86</text><text x="202" y="366">E89</text>
+      <text x="350" y="315" fill="#526e86">E50</text><text x="526" y="406" fill="#526e86">E53</text>
+      <text x="498" y="267" fill="#526e86">E83</text><text x="651" y="340" fill="#bd4b12">E80</text>
+    </g>
+    <rect x="701" y="87" width="295" height="390" rx="12" fill="#e9eff6"/>
+    <g font-size="17" font-weight="bold">
+      <text x="725" y="122">Match the two side lengths</text>
+      <text x="725" y="216">Square the orange post</text>
+      <text x="725" y="354">Prevent twist</text>
+    </g>
+    <g font-size="17">
+      <text x="725" y="153">C29   E68 = E53</text>
+      <text x="725" y="178">C30   E56 = E65</text>
+      <text x="725" y="247">C39   E80 ⟂ E56</text>
+      <text x="725" y="272">C40   E80 ⟂ E53</text>
+      <text x="725" y="297">C41   E80 ⟂ E65</text>
+      <text x="725" y="322">C42   E80 ⟂ E68</text>
+      <text x="725" y="384">C43   E56 ⟂ E68</text>
+    </g>
+    <path d="M725 405H971" stroke="#c1cfdd"/>
+    <g font-size="15" fill="#475f75">
+      <text x="725" y="431">Each post snaps to the two</text>
+      <text x="725" y="453">matching corner endpoints.</text>
+    </g>
+  </g>
+</svg>

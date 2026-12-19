@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Dynamic constraint display</title>
+  <g fill="#ef2929" stroke="#820d0d" stroke-width="3">
+    <circle cx="12" cy="9" r="6"/>
+    <circle cx="32" cy="9" r="6"/>
+    <circle cx="52" cy="9" r="6"/>
+  </g>
+  <path d="M4 21H60L39 44V55L25 61V44Z" fill="#729fcf" stroke="#163a60" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M11 24H53L36 43V53L28 56V43Z" fill="none" stroke="#cde7ff" stroke-width="2"/>
+</svg>

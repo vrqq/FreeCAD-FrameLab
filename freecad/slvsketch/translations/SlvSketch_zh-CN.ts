@@ -1823,6 +1823,10 @@
   <context>
     <name>Workbench</name>
     <message>
+      <source>Constraint display</source>
+      <translation>约束显示</translation>
+    </message>
+    <message>
       <source>Constrain</source>
       <translation>约束</translation>
     </message>
@@ -2444,6 +2448,72 @@
     <message>
       <source>Workplane</source>
       <translation>工作平面</translation>
+    </message>
+  </context>
+  <context>
+    <name>SlvSketch_ConstraintView</name>
+    <message>
+      <source>Constraint display</source>
+      <translation>约束显示</translation>
+    </message>
+    <message>
+      <source>Choose which constraint labels stay visible</source>
+      <translation>选择始终显示的约束标记</translation>
+    </message>
+  </context>
+  <context>
+    <name>SlvSketch_ViewCoincident</name>
+    <message>
+      <source>Coincident</source>
+      <translation>重合</translation>
+    </message>
+    <message>
+      <source>Always show coincidences. Adapt other labels to the view.</source>
+      <translation>始终显示重合约束，其他标记随视图自动调整。</translation>
+    </message>
+  </context>
+  <context>
+    <name>SlvSketch_ViewPerpendicular</name>
+    <message>
+      <source>Perpendicular</source>
+      <translation>垂直</translation>
+    </message>
+    <message>
+      <source>Always show perpendicular constraints. Adapt other labels to the view.</source>
+      <translation>始终显示垂直约束，其他标记随视图自动调整。</translation>
+    </message>
+  </context>
+  <context>
+    <name>SlvSketch_ViewParallel</name>
+    <message>
+      <source>Parallel</source>
+      <translation>平行</translation>
+    </message>
+    <message>
+      <source>Always show parallel constraints. Adapt other labels to the view.</source>
+      <translation>始终显示平行约束，其他标记随视图自动调整。</translation>
+    </message>
+  </context>
+  <context>
+    <name>SlvSketch_ViewAlwaysShowAll</name>
+    <message>
+      <source>Always Show All</source>
+      <translation>始终全部显示</translation>
+    </message>
+    <message>
+      <source>Show every constraint label at every zoom level.</source>
+      <translation>在任何缩放比例下显示所有约束标记。</translation>
+    </message>
+  </context>
+  <context>
+    <name>SlvSketch_ViewAlwaysDynamic</name>
+    <message>
+      <source>Always Dynamic</source>
+      <translation>始终动态显示</translation>
+    </message>
+    <message>
+      <source>Adapt constraint labels to zoom and available space.</source>
+      <translation>根据缩放比例和可用空间自动调整约束标记。</translation>
     </message>
   </context>
 </TS>
